@@ -305,16 +305,26 @@ export function App() {
   }, [filters, mode.kind, refreshMapData, refreshDirectory]);
 
   // Keep latest callbacks in refs so EventSource only reconnects when filters.list changes
-  const sseRefreshRef = useRef({ refreshMapData, refreshDirectory, modeKind: mode.kind });
-  sseRefreshRef.current = { refreshMapData, refreshDirectory, modeKind: mode.kind };
+  const sseRefreshRef = useRef({
+    refreshMapData,
+    refreshDirectory,
+    refreshListsForIdentity,
+    identity,
+    modeKind: mode.kind
+  });
+  sseRefreshRef.current = {
+    refreshMapData,
+    refreshDirectory,
+    refreshListsForIdentity,
+    identity,
+    modeKind: mode.kind
+  };
 
   // Live SSE updates from headless Saito node
   useEffect(() => {
     return subscribeEvents(filters.list, () => {
       sseRefreshRef.current.refreshMapData();
-      fetchLists()
-        .then((res) => setLists(res.lists))
-        .catch(() => {});
+      sseRefreshRef.current.refreshListsForIdentity(sseRefreshRef.current.identity);
       if (sseRefreshRef.current.modeKind === 'directory') {
         sseRefreshRef.current.refreshDirectory();
       }
@@ -379,7 +389,7 @@ export function App() {
   const openTreeDetail = useCallback(
     async (treeId: string) => {
       try {
-        const res = await fetchTreeDetail(treeId);
+        const res = await fetchTreeDetail(treeId, identity?.publicKey);
         let tree = res.tree;
         if (tree.visibility === 'private_e2e') {
           const key = listKeys[tree.list_id];
@@ -408,7 +418,7 @@ export function App() {
         showToast(err instanceof Error ? err.message : 'Could not load tree');
       }
     },
-    [listKeys, showToast]
+    [identity, listKeys, showToast]
   );
 
   const startAddTree = () => {

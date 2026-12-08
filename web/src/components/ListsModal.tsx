@@ -191,12 +191,13 @@ export function ListsModal({
         key_epoch: managingList.key_epoch || 1,
         members: nextMembers
       };
+      const sig = signCanonicalData(data, identity.privateKey);
       await submitSignedEnvelope({
         module: 'Entmoot',
         request: 'list_upsert',
         data,
         opt: { client: 'web-v1' },
-        sig: signCanonicalData(data, identity.privateKey),
+        sig,
         access_hash: null
       });
       setInviteInput('');
@@ -205,6 +206,7 @@ export function ListsModal({
       setManagingList({
         ...managingList,
         rev: data.rev,
+        tip_sig: sig,
         members: nextMembers
       });
     } catch (err) {
@@ -250,17 +252,28 @@ export function ListsModal({
         key_epoch: nextEpoch,
         members: rewrapped
       };
+      const sig = signCanonicalData(data, identity.privateKey);
       await submitSignedEnvelope({
         module: 'Entmoot',
         request: 'list_upsert',
         data,
         opt: { client: 'web-v1' },
-        sig: signCanonicalData(data, identity.privateKey),
+        sig,
         access_hash: null
       });
+      const myNewWrapped = rewrapped.find((m) => m.pubkey === identity.publicKey);
       setStatus(`Member removed and list rotated to key epoch v${nextEpoch}.`);
       onListsChanged();
-      setManagingList({ ...managingList, rev: data.rev, key_epoch: nextEpoch, members: rewrapped });
+      setManagingList({
+        ...managingList,
+        rev: data.rev,
+        tip_sig: sig,
+        key_epoch: nextEpoch,
+        members: rewrapped,
+        my_wrapped_key: myNewWrapped
+          ? { wrapped_key: myNewWrapped.wrapped_key, iv: myNewWrapped.iv }
+          : managingList.my_wrapped_key
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove member');
     } finally {

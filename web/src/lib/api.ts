@@ -62,8 +62,12 @@ export function fetchTreesDirectory(
   return apiJson(`${API_BASE}/trees?${qs}`);
 }
 
-export function fetchTreeDetail(treeId: string): Promise<{ ok: true; tree: TreeRecord }> {
-  return apiJson(`${API_BASE}/trees/${encodeURIComponent(treeId)}`);
+export function fetchTreeDetail(
+  treeId: string,
+  viewerPubkey?: string
+): Promise<{ ok: true; tree: TreeRecord }> {
+  const qs = viewerPubkey ? `?viewer=${encodeURIComponent(viewerPubkey)}` : '';
+  return apiJson(`${API_BASE}/trees/${encodeURIComponent(treeId)}${qs}`);
 }
 
 export function fetchLists(viewerPubkey?: string): Promise<{ ok: true; lists: TreeListInfo[] }> {

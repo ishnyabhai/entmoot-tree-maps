@@ -408,6 +408,37 @@ async function main() {
     assert.equal((await fetchJson(`${BASE_URL}/trees?list=${clubListId}&viewer=${bob.publicKey}`)).status, 403);
     assert.equal((await fetchJson(`${BASE_URL}/trees?list=${clubListId}&viewer=${alice.publicKey}`)).status, 200);
 
+    // Add a tree to the Club list and verify GET /trees/:id enforces pass access too
+    const clubTreeId = '0194f1c2-3333-7000-8000-000000000334';
+    const clubTreeData = {
+      v: 1,
+      tree_id: clubTreeId,
+      rev: 1,
+      prev_sig: null,
+      list_id: clubListId,
+      author_pubkey: alice.publicKey,
+      ts: Date.now(),
+      visibility: 'nft_gated',
+      payload: { lat: 37.78, lng: -122.45, name: 'Guild Secret Pine' }
+    };
+    const clubTreePost = await fetchJson(`${BASE_URL}/tx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envelope: {
+          module: 'Entmoot',
+          request: 'tree_upsert',
+          data: clubTreeData,
+          sig: signData(clubTreeData, alice.privateKey),
+          access_hash: mintRes.json.access_hash
+        },
+        pow: await solveFreshPow()
+      })
+    });
+    assert.equal(clubTreePost.status, 201);
+    assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}?viewer=${bob.publicKey}`)).status, 403);
+    assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}?viewer=${alice.publicKey}`)).status, 200);
+
     // Tier 2 encrypted photo upload & fetch
     const encBlob = Buffer.from('0123456789abcdef0123456789abcdef_e2e_encrypted_photo');
     const encSha = sha256Hex(encBlob);

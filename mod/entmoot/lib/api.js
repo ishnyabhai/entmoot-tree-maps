@@ -126,6 +126,19 @@ function mountEntmootRoutes(mod, expressapp, express) {
           list_visibility: 'nft_gated'
         });
       }
+      if (list.visibility === 'private_e2e') {
+        const isMember =
+          viewer &&
+          (list.owner_pubkey === viewer ||
+            (Array.isArray(list.members) && list.members.some((m) => m.pubkey === viewer)));
+        if (!isMember) {
+          return res.status(403).json({
+            ok: false,
+            error: 'Invite required to access this Private list',
+            list_visibility: 'private_e2e'
+          });
+        }
+      }
     }
 
     const result = mod.db.queryTrees({
@@ -148,11 +161,36 @@ function mountEntmootRoutes(mod, expressapp, express) {
     return res.json({ ok: true, ...result });
   });
 
-  // Single tree detail + signed revision history
+  // Single tree detail + signed revision history (enforces list visibility gates)
   router.get('/trees/:id', (req, res) => {
     const tree = mod.db.getTreeById(String(req.params.id));
     if (!tree) {
       return res.status(404).json({ ok: false, error: 'tree not found' });
+    }
+    const viewer = req.query.viewer ? String(req.query.viewer) : null;
+    if (tree.visibility === 'nft_gated') {
+      const list = mod.db.getListById(tree.list_id);
+      if (list && !hasListPassAccess(mod.db, list, viewer)) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Pass required to unlock this Club tree',
+          list_visibility: 'nft_gated'
+        });
+      }
+    } else if (tree.visibility === 'private_e2e') {
+      const list = mod.db.getListById(tree.list_id);
+      const isMember =
+        list &&
+        viewer &&
+        (list.owner_pubkey === viewer ||
+          (Array.isArray(list.members) && list.members.some((m) => m.pubkey === viewer)));
+      if (!isMember) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Invite required to access this Private tree',
+          list_visibility: 'private_e2e'
+        });
+      }
     }
     return res.json({ ok: true, tree });
   });
