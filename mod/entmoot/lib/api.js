@@ -1,9 +1,14 @@
 'use strict';
 
 const fs = require('node:fs');
-const { REQUEST_TYPES, validateEnvelope } = require('./schema');
+const { canonicalJson, normalizeHandle, validateEnvelope } = require('./schema');
 const { verifyCanonical } = require('./crypto');
 const { MAX_MEDIA_BYTES } = require('./media');
+const { mintUsernameNft } = require('./nft');
+const { mountAdminRoutes } = require('./admin');
+
+const RE_HANDLE = /^[a-z0-9][a-z0-9_-]{1,28}[a-z0-9]$/;
+const RE_BASE58_PUBKEY = /^[1-9A-HJ-NP-Za-km-z]{44}$/;
 
 function parseBbox(raw) {
   if (!raw) return null;
@@ -90,7 +95,10 @@ function mountEntmootRoutes(mod, expressapp, express) {
   // ALTCHA-compatible PoW challenge endpoint
   router.get('/challenge', (req, res) => {
     const scope = String(req.query.scope || 'default');
-    const maxNumber = scope === 'username' ? 120_000 : mod.pow.defaultMaxNumber;
+    const maxNumber =
+      scope === 'username'
+        ? Math.max(mod.pow.defaultMaxNumber * 2, 10_000)
+        : mod.pow.defaultMaxNumber;
     res.setHeader('Cache-Control', 'no-store');
     res.json(mod.pow.createChallenge({ maxNumber }));
   });
@@ -131,9 +139,106 @@ function mountEntmootRoutes(mod, expressapp, express) {
     return res.json({ ok: true, tree });
   });
 
+  // Crowdsourced species autocomplete from already-mapped trees
+  router.get('/species', (req, res) => {
+    const q = req.query.q ? String(req.query.q) : '';
+    const limit = req.query.limit ? Number(req.query.limit) : 20;
+    res.json({ ok: true, items: mod.db.getSpeciesSuggestions(q, limit) });
+  });
+
   // Public / curated / NFT-gated list directory
   router.get('/lists', (_req, res) => {
     res.json({ ok: true, lists: mod.db.listPublicLists() });
+  });
+
+  // Profile lookup by 44-char pubkey or @handle
+  router.get('/profile/:key', (req, res) => {
+    const profile = mod.db.getProfile(String(req.params.key));
+    if (!profile) {
+      return res.status(404).json({ ok: false, error: 'profile not found' });
+    }
+    return res.json({ ok: true, profile });
+  });
+
+  // Username availability check
+  router.get('/username/check', (req, res) => {
+    const handle = normalizeHandle(req.query.handle);
+    const excludeNftId = req.query.nft_id ? String(req.query.nft_id) : null;
+    if (!RE_HANDLE.test(handle)) {
+      return res.json({
+        ok: true,
+        handle,
+        valid: false,
+        available: false,
+        reason: '3–30 chars: lowercase letters, numbers, _ or - (start/end alphanumeric)'
+      });
+    }
+    const available = mod.db.isHandleAvailable(handle, excludeNftId);
+    return res.json({ ok: true, handle, valid: true, available });
+  });
+
+  // Pattern 1 Username NFT claim: sponsors Bound-UTXO mint (or dev fallback) to user's pubkey
+  router.post('/username/claim', jsonParser, async (req, res) => {
+    try {
+      const { claim, sig, pow } = req.body || {};
+
+      const powCheck = mod.pow.verifySolution(pow);
+      if (!powCheck.ok) {
+        return res.status(400).json({ ok: false, error: `PoW rejected: ${powCheck.error}` });
+      }
+
+      if (!claim || typeof claim !== 'object') {
+        return res.status(400).json({ ok: false, error: 'claim object required' });
+      }
+
+      const handle = normalizeHandle(claim.handle);
+      if (!RE_HANDLE.test(handle)) {
+        return res.status(400).json({ ok: false, error: 'invalid handle format' });
+      }
+      if (typeof claim.author_pubkey !== 'string' || !RE_BASE58_PUBKEY.test(claim.author_pubkey)) {
+        return res.status(400).json({ ok: false, error: 'invalid author_pubkey' });
+      }
+
+      const rate = mod.pow.checkRateLimit(claim.author_pubkey);
+      if (!rate.ok) {
+        return res.status(429).json({ ok: false, error: rate.error });
+      }
+
+      const canonical = canonicalJson(claim);
+      if (!verifyCanonical(canonical, sig, claim.author_pubkey)) {
+        return res.status(401).json({ ok: false, error: 'invalid secp256k1 claim signature' });
+      }
+
+      // If this author already holds a Username NFT, direct them to edit via profile_update
+      const existingProfile = mod.db.getProfile(claim.author_pubkey);
+      if (existingProfile) {
+        return res.status(409).json({
+          ok: false,
+          error: 'this key already holds a Username NFT; submit a profile_update revision instead',
+          nft_id: existingProfile.nft_id
+        });
+      }
+
+      if (!mod.db.isHandleAvailable(handle)) {
+        return res.status(409).json({ ok: false, error: `handle "${handle}" is already claimed` });
+      }
+
+      const minted = await mintUsernameNft(mod.app, {
+        recipientPubkey: claim.author_pubkey,
+        handle
+      });
+      mod.db.upsertNftTracking(minted.tuple, minted.tx_sig);
+
+      return res.status(201).json({
+        ok: true,
+        nft_id: minted.nft_id,
+        utxo_backed: minted.utxoBacked,
+        mint_tx_sig: minted.tx_sig
+      });
+    } catch (err) {
+      console.error('[Entmoot] POST /username/claim failed:', err);
+      return res.status(500).json({ ok: false, error: err.message });
+    }
   });
 
   // Real-time Server-Sent Events stream
@@ -211,25 +316,17 @@ function mountEntmootRoutes(mod, expressapp, express) {
         return res.status(401).json({ ok: false, error: 'invalid secp256k1 signature over canonical data' });
       }
 
-      // 5. Phase 1 guard: profile_update requires live NFT ownership verification (Phase 2)
-      if (validated.request === REQUEST_TYPES.PROFILE_UPDATE) {
-        return res.status(501).json({
-          ok: false,
-          error: 'profile_update requires Phase 2 Username NFT ownership verification'
-        });
-      }
-
-      // 6. Build & sign Saito L1 transaction first (before network broadcast)
+      // 5. Build & sign Saito L1 transaction first (before network broadcast)
       const saitoTx = await mod.buildSignedSaitoTx(envelope);
       const txSig = saitoTx.signature || null;
 
-      // 7. Apply locally first so invalid revisions/auth fail with 409 without polluting L1
+      // 6. Apply locally first so invalid revisions/auth/NFT-owner checks fail with 409 without polluting L1
       const applied = mod.applyVerifiedEnvelope(envelope, txSig);
       if (!applied.ok) {
         return res.status(409).json(applied);
       }
 
-      // 8. Propagate onto Saito L1 (idempotent with onConfirmation)
+      // 7. Propagate onto Saito L1 (idempotent with onConfirmation)
       if (applied.status !== 'duplicate') {
         await mod.propagateSaitoTx(saitoTx);
       }
@@ -244,6 +341,9 @@ function mountEntmootRoutes(mod, expressapp, express) {
       return res.status(500).json({ ok: false, error: err.message });
     }
   });
+
+  // Mount lightweight pubkey-signed /admin routes & signed Modtools export
+  mountAdminRoutes(mod, router, express);
 
   expressapp.use('/api/entmoot', router);
 }

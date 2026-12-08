@@ -16,6 +16,14 @@ const { MediaStore } = require('./lib/media');
 const SseHub = require('./lib/sse');
 const { REQUEST_TYPES, validateEnvelope } = require('./lib/schema');
 const { verifyCanonical } = require('./lib/crypto');
+const {
+  NFT_TYPE_HANDLE,
+  TRACKED_NFT_TYPES,
+  TX_TYPE_BOUND,
+  extractBoundNftTuples,
+  verifyTrackedNftOwner
+} = require('./lib/nft');
+const { AdminController } = require('./lib/admin');
 const { mountEntmootRoutes } = require('./lib/api');
 
 /**
@@ -23,8 +31,8 @@ const { mountEntmootRoutes } = require('./lib/api');
  *
  * Registered strictly in `core` (with `lite: []`). Exposes REST + SSE
  * endpoints for the standalone web client, wraps client-signed meta-TXs
- * into Saito L1 transactions, and indexes confirmed events in SQLite WAL
- * with R*Tree spatial and FTS5 full-text search indexes.
+ * into Saito L1 transactions, tracks Bound-UTXO NFTs (entmoot-handle,
+ * entmoot-list), and indexes confirmed events in SQLite WAL (R*Tree + FTS5).
  */
 class Entmoot extends ModTemplate {
   constructor(app) {
@@ -42,6 +50,21 @@ class Entmoot extends ModTemplate {
     this.media = null;
     this.pow = null;
     this.sse = null;
+    this.admin = null;
+  }
+
+  /**
+   * Listen to Entmoot messages AND Bound-UTXO NFT transactions so transfers or
+   * ATR rebroadcasts of entmoot-handle / entmoot-list NFTs are always tracked.
+   */
+  shouldAffixCallbackToModule(modname, tx = null) {
+    if (modname === this.name) {
+      return 1;
+    }
+    if (tx && (tx.type === TX_TYPE_BOUND || tx.transaction_type === TX_TYPE_BOUND)) {
+      return 1;
+    }
+    return 0;
   }
 
   async initialize(app) {
@@ -62,7 +85,20 @@ class Entmoot extends ModTemplate {
     });
     this.sse = new SseHub();
 
-    console.info(`[Entmoot] Headless module initialized (dataDir=${dataDir})`);
+    const adminPubkeys = String(process.env.ENTMOOT_ADMIN_PUBKEYS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    this.admin = new AdminController({
+      adminPubkeys,
+      localhostOnly: process.env.ENTMOOT_ADMIN_LOCALHOST_ONLY === '1',
+      sessionSecret: process.env.ENTMOOT_ADMIN_SECRET || undefined
+    });
+
+    console.info(
+      `[Entmoot] Headless module initialized (dataDir=${dataDir}, admins=${adminPubkeys.length}, adminLocalhostOnly=${this.admin.localhostOnly})`
+    );
   }
 
   async buildSignedSaitoTx(envelope) {
@@ -122,6 +158,27 @@ class Entmoot extends ModTemplate {
         }
         return result;
 
+      case REQUEST_TYPES.PROFILE_UPDATE: {
+        const ownership = verifyTrackedNftOwner(
+          this.db,
+          envelope.data.nft_id,
+          envelope.data.author_pubkey,
+          NFT_TYPE_HANDLE
+        );
+        if (!ownership.ok) {
+          return ownership;
+        }
+        result = this.db.applyProfileUpdate(envelope);
+        if (result.ok && result.status !== 'duplicate') {
+          this.sse.publish(
+            'profile_update',
+            { nft_id: envelope.data.nft_id, handle: result.handle },
+            'all'
+          );
+        }
+        return result;
+      }
+
       default:
         return { ok: false, error: `unsupported request: ${envelope.request}` };
     }
@@ -132,6 +189,18 @@ class Entmoot extends ModTemplate {
       return;
     }
 
+    // 1. Track live Bound-UTXO NFT mints, transfers, and ATR rebroadcasts
+    const boundTuples = extractBoundNftTuples(tx);
+    for (const tuple of boundTuples) {
+      if (TRACKED_NFT_TYPES.has(tuple.nft_type)) {
+        this.db.upsertNftTracking(tuple, tx.signature || null);
+        console.info(
+          `[Entmoot] Tracked Bound NFT type=${tuple.nft_type} id=${tuple.nft_id.slice(0, 12)}... owner=${tuple.owner_pubkey.slice(0, 8)}...`
+        );
+      }
+    }
+
+    // 2. Process Entmoot application messages
     const txmsg = tx.returnMessage();
     if (!txmsg || txmsg.module !== this.name) {
       return;
@@ -139,17 +208,14 @@ class Entmoot extends ModTemplate {
 
     const validated = validateEnvelope(txmsg);
     if (!validated.ok) {
-      console.warn(`[Entmoot] Ignoring invalid on-chain tx: ${validated.error}`);
+      if (txmsg.request !== 'username_nft_mint') {
+        console.warn(`[Entmoot] Ignoring invalid on-chain tx: ${validated.error}`);
+      }
       return;
     }
 
     if (!verifyCanonical(validated.canonicalString, txmsg.sig, validated.signerPubkey)) {
       console.warn('[Entmoot] Ignoring on-chain tx with invalid author signature');
-      return;
-    }
-
-    if (validated.request === REQUEST_TYPES.PROFILE_UPDATE) {
-      // Phase 2 will verify live slip2 NFT ownership before applying profile_update
       return;
     }
 

@@ -868,18 +868,227 @@ class EntmootDatabase {
       .all();
   }
 
+  /**
+   * Crowdsourced species autocomplete from already-mapped public/curated trees.
+   */
+  getSpeciesSuggestions(q = '', limit = 20) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);
+    const cleaned = String(q || '').trim().toLowerCase();
+    if (cleaned) {
+      const like = `%${cleaned}%`;
+      return this.db
+        .prepare(
+          `SELECT
+            COALESCE(species_com, '') AS species_common,
+            COALESCE(species_sci, '') AS species_scientific,
+            COUNT(*) AS count
+          FROM trees
+          WHERE deleted = 0 AND mod_hidden = 0 AND visibility IN ('public', 'curated')
+            AND (species_com IS NOT NULL OR species_sci IS NOT NULL)
+            AND (LOWER(COALESCE(species_com, '')) LIKE ? OR LOWER(COALESCE(species_sci, '')) LIKE ?)
+          GROUP BY LOWER(COALESCE(species_com, '')), LOWER(COALESCE(species_sci, ''))
+          ORDER BY count DESC, species_common ASC
+          LIMIT ?`
+        )
+        .all(like, like, safeLimit)
+        .map((r) => ({
+          species_common: r.species_common || null,
+          species_scientific: r.species_scientific || null,
+          count: Number(r.count)
+        }));
+    }
+
+    return this.db
+      .prepare(
+        `SELECT
+          COALESCE(species_com, '') AS species_common,
+          COALESCE(species_sci, '') AS species_scientific,
+          COUNT(*) AS count
+        FROM trees
+        WHERE deleted = 0 AND mod_hidden = 0 AND visibility IN ('public', 'curated')
+          AND (species_com IS NOT NULL OR species_sci IS NOT NULL)
+        GROUP BY LOWER(COALESCE(species_com, '')), LOWER(COALESCE(species_sci, ''))
+        ORDER BY count DESC, species_common ASC
+        LIMIT ?`
+      )
+      .all(safeLimit)
+      .map((r) => ({
+        species_common: r.species_common || null,
+        species_scientific: r.species_scientific || null,
+        count: Number(r.count)
+      }));
+  }
+
+  /**
+   * Upsert live Bound-UTXO NFT tracking state (mints, transfers, and ATR rebroadcasts).
+   * If an entmoot-handle NFT moves to a new slip2 owner, syncs profiles.owner_pubkey
+   * so only the new owner can sign subsequent profile_update revisions.
+   */
+  upsertNftTracking(tuple, txSig = null) {
+    const now = Date.now();
+    return this._runInTx(() => {
+      this.db
+        .prepare(
+          `INSERT INTO nft_tracking (
+            nft_id, nft_type, creator_pubkey, owner_pubkey, quantity, deposit_nolan,
+            utxokey1, utxokey2, utxokey3, last_tx_sig, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(nft_id) DO UPDATE SET
+            owner_pubkey = excluded.owner_pubkey,
+            quantity = excluded.quantity,
+            deposit_nolan = excluded.deposit_nolan,
+            utxokey1 = COALESCE(excluded.utxokey1, nft_tracking.utxokey1),
+            utxokey2 = COALESCE(excluded.utxokey2, nft_tracking.utxokey2),
+            utxokey3 = COALESCE(excluded.utxokey3, nft_tracking.utxokey3),
+            last_tx_sig = COALESCE(excluded.last_tx_sig, nft_tracking.last_tx_sig),
+            updated_at = excluded.updated_at`
+        )
+        .run(
+          tuple.nft_id,
+          tuple.nft_type,
+          tuple.creator_pubkey,
+          tuple.owner_pubkey,
+          String(tuple.quantity || '1'),
+          String(tuple.deposit_nolan || '0'),
+          tuple.utxokey1 || null,
+          tuple.utxokey2 || null,
+          tuple.utxokey3 || null,
+          txSig,
+          now
+        );
+
+      if (tuple.nft_type === 'entmoot-handle') {
+        const existingProfile = this.db
+          .prepare('SELECT nft_id, owner_pubkey, handle FROM profiles WHERE nft_id = ?')
+          .get(tuple.nft_id);
+        if (existingProfile && existingProfile.owner_pubkey !== tuple.owner_pubkey) {
+          this.db
+            .prepare('UPDATE profiles SET owner_pubkey = ?, updated_at = ? WHERE nft_id = ?')
+            .run(tuple.owner_pubkey, now, tuple.nft_id);
+        }
+      }
+
+      return { ok: true, nft_id: tuple.nft_id, owner_pubkey: tuple.owner_pubkey };
+    });
+  }
+
+  getNftTracking(nftId) {
+    return this.db.prepare('SELECT * FROM nft_tracking WHERE nft_id = ?').get(nftId) || null;
+  }
+
+  isHandleAvailable(handle, excludeNftId = null) {
+    const normalized = String(handle || '').trim().toLowerCase();
+    const row = this.db.prepare('SELECT nft_id FROM profiles WHERE handle = ?').get(normalized);
+    if (!row) return true;
+    return Boolean(excludeNftId && row.nft_id === excludeNftId);
+  }
+
+  getProfile(pubkeyOrHandle) {
+    const raw = String(pubkeyOrHandle || '').trim();
+    if (!raw) return null;
+    const byHandle = raw.startsWith('@') ? raw.slice(1).toLowerCase() : raw.toLowerCase();
+    const row =
+      this.db
+        .prepare(
+          `SELECT p.*, n.utxokey1, n.utxokey2, n.utxokey3, n.deposit_nolan
+           FROM profiles p
+           LEFT JOIN nft_tracking n ON n.nft_id = p.nft_id
+           WHERE p.owner_pubkey = ? OR p.handle = ?
+           ORDER BY p.updated_at DESC
+           LIMIT 1`
+        )
+        .get(raw, byHandle) || null;
+    if (!row) return null;
+    return {
+      nft_id: row.nft_id,
+      handle: row.handle,
+      display_name: row.display_name,
+      bio: row.bio,
+      avatar_sha256: row.avatar_sha256,
+      owner_pubkey: row.owner_pubkey,
+      rev: row.rev,
+      tip_sig: row.tip_sig,
+      updated_at: row.updated_at,
+      utxo_backed: Boolean(row.utxokey2)
+    };
+  }
+
+  listModerationQueue({ filter = 'all', limit = 100, offset = 0 } = {}) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
+    const safeOffset = Math.max(Number(offset) || 0, 0);
+    let where = "t.visibility != 'private_e2e'";
+    if (filter === 'hidden') where += ' AND t.mod_hidden = 1';
+    else if (filter === 'active') where += ' AND t.deleted = 0 AND t.mod_hidden = 0';
+    else if (filter === 'deleted') where += ' AND t.deleted = 1';
+
+    const countRow = this.db.prepare(`SELECT COUNT(*) AS total FROM trees t WHERE ${where}`).get();
+    const rows = this.db
+      .prepare(
+        `SELECT t.tree_id, t.list_id, t.name, t.species_com, t.species_sci,
+                t.original_author, t.rev, t.deleted, t.mod_hidden, t.updated_at,
+                p.handle AS author_handle
+         FROM trees t
+         LEFT JOIN profiles p ON p.owner_pubkey = t.original_author
+         WHERE ${where}
+         ORDER BY t.updated_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(safeLimit, safeOffset);
+
+    const recentActions = this.db
+      .prepare('SELECT * FROM mod_actions ORDER BY created_at DESC LIMIT 25')
+      .all();
+
+    return {
+      total: Number(countRow?.total || 0),
+      items: rows.map((r) => ({
+        ...r,
+        deleted: r.deleted === 1,
+        mod_hidden: r.mod_hidden === 1
+      })),
+      recentActions
+    };
+  }
+
+  getModerationExport() {
+    const hiddenTrees = this.db
+      .prepare('SELECT tree_id FROM trees WHERE mod_hidden = 1 ORDER BY tree_id ASC')
+      .all()
+      .map((r) => r.tree_id);
+    const hiddenAuthors = this.db
+      .prepare(
+        `SELECT DISTINCT target_id FROM mod_actions m1
+         WHERE target_type = 'author' AND action = 'hide'
+           AND NOT EXISTS (
+             SELECT 1 FROM mod_actions m2
+             WHERE m2.target_type = 'author' AND m2.target_id = m1.target_id
+               AND m2.action = 'unhide' AND m2.created_at > m1.created_at
+           )
+         ORDER BY target_id ASC`
+      )
+      .all()
+      .map((r) => r.target_id);
+    return { hidden_trees: hiddenTrees, hidden_authors: hiddenAuthors };
+  }
+
   getStats() {
     const trees = this.db
       .prepare('SELECT COUNT(*) AS count FROM trees WHERE deleted = 0 AND mod_hidden = 0')
       .get();
+    const hiddenTrees = this.db
+      .prepare('SELECT COUNT(*) AS count FROM trees WHERE mod_hidden = 1')
+      .get();
     const revisions = this.db.prepare('SELECT COUNT(*) AS count FROM tree_revisions').get();
     const lists = this.db.prepare('SELECT COUNT(*) AS count FROM lists').get();
     const profiles = this.db.prepare('SELECT COUNT(*) AS count FROM profiles').get();
+    const trackedNfts = this.db.prepare('SELECT COUNT(*) AS count FROM nft_tracking').get();
     return {
       trees: Number(trees.count),
+      hiddenTrees: Number(hiddenTrees.count),
       revisions: Number(revisions.count),
       lists: Number(lists.count),
-      profiles: Number(profiles.count)
+      profiles: Number(profiles.count),
+      trackedNfts: Number(trackedNfts.count)
     };
   }
 }

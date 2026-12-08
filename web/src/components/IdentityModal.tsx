@@ -1,28 +1,59 @@
 import { useState } from 'preact/hooks';
 import {
+  checkUsernameAvailability,
+  claimUsernameNft,
+  fetchProfile,
+  submitSignedEnvelope
+} from '../lib/api';
+import {
   exportEncryptedKeyfile,
   importEncryptedKeyfile,
+  saveIdentity,
   shortKey,
+  signCanonicalData,
   type EncryptedKeyfile,
   type LocalIdentity
 } from '../lib/identity';
+import {
+  createPasskeyBackup,
+  isWebAuthnAvailable,
+  loadStoredPasskeyBackup,
+  restoreFromPasskeyBackup
+} from '../lib/passkey';
+import type { UserProfile } from '../lib/types';
 
 interface IdentityModalProps {
   identity: LocalIdentity;
+  profile: UserProfile | null;
+  isAdmin: boolean;
+  onProfileUpdated: (next: UserProfile | null) => void;
   onIdentityRestored: (next: LocalIdentity) => void;
   onFilterMine: () => void;
+  onOpenAdmin: () => void;
   onClose: () => void;
 }
 
 export function IdentityModal({
   identity,
+  profile,
+  isAdmin,
+  onProfileUpdated,
   onIdentityRestored,
   onFilterMine,
+  onOpenAdmin,
   onClose
 }: IdentityModalProps) {
+  const [handleInput, setHandleInput] = useState(profile?.handle || '');
+  const [displayName, setDisplayName] = useState(profile?.display_name || '');
+  const [handleCheckMsg, setHandleCheckMsg] = useState<string | null>(null);
+  const [claiming, setClaiming] = useState(false);
+
   const [passphrase, setPassphrase] = useState('');
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const hasPasskeyBackup = Boolean(loadStoredPasskeyBackup());
+  const webAuthnSupported = isWebAuthnAvailable();
 
   const handleCopy = async () => {
     try {
@@ -30,6 +61,111 @@ export function IdentityModal({
       setStatus('Public ID copied to clipboard.');
     } catch {
       setError('Clipboard unavailable.');
+    }
+  };
+
+  const handleCheckAvailability = async (raw: string) => {
+    setHandleInput(raw);
+    const cleaned = raw.trim().toLowerCase();
+    if (cleaned.length < 3) {
+      setHandleCheckMsg(null);
+      return;
+    }
+    try {
+      const res = await checkUsernameAvailability(cleaned, profile?.nft_id);
+      if (!res.valid) setHandleCheckMsg(res.reason || 'Invalid handle');
+      else if (res.available) setHandleCheckMsg(`@${res.handle} is available`);
+      else setHandleCheckMsg(`@${res.handle} is already taken`);
+    } catch {
+      setHandleCheckMsg(null);
+    }
+  };
+
+  const handleSaveUsername = async (e: Event) => {
+    e.preventDefault();
+    setError(null);
+    setStatus(null);
+    const handle = handleInput.trim().toLowerCase();
+    if (!handle) {
+      setError('Enter a username handle (3–30 chars).');
+      return;
+    }
+    setClaiming(true);
+    try {
+      let nftId = profile?.nft_id;
+      let nextRev = profile ? profile.rev + 1 : 1;
+      let prevSig = profile ? profile.tip_sig : null;
+
+      if (!nftId) {
+        const claim = {
+          v: 1 as const,
+          author_pubkey: identity.publicKey,
+          handle,
+          ts: Date.now()
+        };
+        const sig = signCanonicalData(claim, identity.privateKey);
+        const minted = await claimUsernameNft(claim, sig);
+        nftId = minted.nft_id;
+        nextRev = 1;
+        prevSig = null;
+      }
+
+      const data = {
+        v: 1,
+        nft_id: nftId,
+        rev: nextRev,
+        prev_sig: prevSig,
+        author_pubkey: identity.publicKey,
+        ts: Date.now(),
+        handle,
+        display_name: displayName.trim() || null,
+        bio: profile?.bio || null,
+        avatar_sha256: profile?.avatar_sha256 || null
+      };
+
+      const envelope = {
+        module: 'Entmoot',
+        request: 'profile_update',
+        data,
+        opt: { client: 'web-v1' },
+        sig: signCanonicalData(data, identity.privateKey),
+        access_hash: null
+      };
+
+      await submitSignedEnvelope(envelope);
+      const updated = await fetchProfile(identity.publicKey);
+      onProfileUpdated(updated);
+      setStatus(profile ? `Username updated to @${handle}!` : `Claimed @${handle} Username NFT!`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save username');
+    } finally {
+      setClaiming(false);
+    }
+  };
+
+  const handlePasskeySave = async () => {
+    setError(null);
+    setStatus(null);
+    try {
+      await createPasskeyBackup(identity);
+      setStatus('Device key backed up with Passkey!');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Passkey backup failed');
+    }
+  };
+
+  const handlePasskeyRestore = async () => {
+    const stored = loadStoredPasskeyBackup();
+    if (!stored) return;
+    setError(null);
+    setStatus(null);
+    try {
+      const restored = await restoreFromPasskeyBackup(stored);
+      await saveIdentity(restored);
+      onIdentityRestored(restored);
+      setStatus(`Restored ${shortKey(restored.publicKey)} via Passkey.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Passkey restore failed');
     }
   };
 
@@ -78,18 +214,51 @@ export function IdentityModal({
 
   return (
     <div class="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div class="modal-card" role="dialog" aria-label="Device identity and backup">
+      <div class="modal-card" role="dialog" aria-label="Device identity and username">
         <div style="display:flex; justify-content:space-between; align-items:center">
-          <h2 class="sheet-title">Your Device Key</h2>
+          <div>
+            <h2 class="sheet-title">{profile ? `@${profile.handle}` : 'Your Device Key'}</h2>
+            <div class="sheet-subtitle">
+              {profile
+                ? `Editable Username NFT · v${profile.rev}${profile.utxo_backed ? ' · On-Chain UTXO' : ''}`
+                : 'Zero account needed — stored locally'}
+            </div>
+          </div>
           <button class="icon-btn" type="button" aria-label="Close" onClick={onClose}>
             ✕
           </button>
         </div>
 
-        <p style="margin:0; font-size:14px; color:var(--ink-600); line-height:1.45">
-          Entmoot automatically created a private signing key on this device so you can map and
-          edit trees without creating an account or touching a crypto wallet.
-        </p>
+        {status && <div class="status-banner">{status}</div>}
+        {error && <div class="error-banner">{error}</div>}
+
+        <form class="info-box" style="display:flex; flex-direction:column; gap:8px" onSubmit={handleSaveUsername}>
+          <strong>{profile ? 'Edit Your Username' : 'Claim an Editable Username'}</strong>
+          <div class="field-row">
+            <input
+              class="text-input"
+              placeholder="treebeard"
+              value={handleInput}
+              onInput={(e) => handleCheckAvailability((e.target as HTMLInputElement).value)}
+            />
+            <input
+              class="text-input"
+              placeholder="Display name (optional)"
+              value={displayName}
+              onInput={(e) => setDisplayName((e.target as HTMLInputElement).value)}
+            />
+          </div>
+          {handleCheckMsg && (
+            <div style="font-size:12px; color:var(--forest-700)">{handleCheckMsg}</div>
+          )}
+          <button type="submit" class="btn-primary" disabled={claiming}>
+            {claiming
+              ? 'Signing & publishing…'
+              : profile
+                ? 'Update @handle (Free)'
+                : 'Claim Username NFT'}
+          </button>
+        </form>
 
         <div class="info-box">
           <strong>Your Public Author ID</strong>
@@ -101,35 +270,59 @@ export function IdentityModal({
           </div>
         </div>
 
-        <button
-          type="button"
-          class="btn-secondary"
-          onClick={() => {
-            onFilterMine();
-            onClose();
-          }}
-        >
-          Show Only My Mapped Trees
-        </button>
+        <div style="display:flex; gap:8px">
+          <button
+            type="button"
+            class="btn-secondary btn-grow"
+            onClick={() => {
+              onFilterMine();
+              onClose();
+            }}
+          >
+            Show My Trees
+          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              class="btn-secondary"
+              onClick={() => {
+                onClose();
+                onOpenAdmin();
+              }}
+            >
+              🛡 Admin
+            </button>
+          )}
+        </div>
 
-        {status && <div class="status-banner">{status}</div>}
-        {error && <div class="error-banner">{error}</div>}
+        {webAuthnSupported && (
+          <div style="display:flex; gap:8px">
+            <button type="button" class="btn-secondary btn-grow" onClick={handlePasskeySave}>
+              🔒 Back Up With Passkey
+            </button>
+            {hasPasskeyBackup && (
+              <button type="button" class="btn-secondary" onClick={handlePasskeyRestore}>
+                Unlock Passkey
+              </button>
+            )}
+          </div>
+        )}
 
         <div class="field">
-          <label for="backup-pass">Backup Passphrase</label>
+          <label for="backup-pass">Encrypted Keyfile Backup (Fallback)</label>
           <input
             id="backup-pass"
             class="text-input"
             type="password"
-            placeholder="Used to lock/unlock your keyfile"
+            placeholder="Passphrase to lock/unlock keyfile"
             value={passphrase}
             onInput={(e) => setPassphrase((e.target as HTMLInputElement).value)}
           />
         </div>
 
         <div style="display:flex; gap:8px">
-          <button type="button" class="btn-primary btn-grow" onClick={handleExport}>
-            Download Backup
+          <button type="button" class="btn-secondary btn-grow" onClick={handleExport}>
+            Download Keyfile
           </button>
           <label class="btn-secondary" style="cursor:pointer">
             Restore

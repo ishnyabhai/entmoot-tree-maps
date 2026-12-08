@@ -20,7 +20,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
-const { generateKeypair, signData, sha256Hex } = require('../mod/entmoot/lib/crypto');
+const { generateKeypair, signData, signMessage, sha256Hex } = require('../mod/entmoot/lib/crypto');
 const PowGate = require('../mod/entmoot/lib/pow');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -81,6 +81,7 @@ function openSseListener() {
 
 async function main() {
   const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'entmoot-e2e-'));
+  const adminKey = generateKeypair();
   let logBuf = '';
 
   const server = spawn(
@@ -92,7 +93,9 @@ async function main() {
         ...process.env,
         NODE_OPTIONS: '--max-old-space-size=512',
         ENTMOOT_DATA_DIR: tmpDataDir,
-        ENTMOOT_POW_DIFFICULTY: '2000'
+        ENTMOOT_POW_DIFFICULTY: '2000',
+        ENTMOOT_ADMIN_PUBKEYS: adminKey.publicKey,
+        ENTMOOT_ADMIN_LOCALHOST_ONLY: '1'
       },
       stdio: ['ignore', 'pipe', 'pipe']
     }
@@ -227,7 +230,129 @@ async function main() {
     const ftsRes = await fetchJson(`${BASE_URL}/trees?q=querc&sort=name&order=asc`);
     assert.equal(ftsRes.status, 200);
     assert.equal(ftsRes.json.total, 1);
-    console.log('4) R*Tree GeoJSON bbox & FTS5 search OK');
+
+    const speciesRes = await fetchJson(`${BASE_URL}/species?q=oak`);
+    assert.equal(speciesRes.status, 200);
+    assert.equal(speciesRes.json.items.length, 1);
+    assert.equal(speciesRes.json.items[0].species_common, 'Coast Live Oak');
+    console.log('4) R*Tree GeoJSON bbox, FTS5 search & crowdsourced species autocomplete OK');
+
+    // 4b. Pattern 1 Username NFT claim + rev 1 & rev 2 zero-fee handle rename
+    const claimObj = { v: 1, author_pubkey: alice.publicKey, handle: 'treebeard', ts: Date.now() };
+    const claimRes = await fetchJson(`${BASE_URL}/username/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        claim: claimObj,
+        sig: signData(claimObj, alice.privateKey),
+        pow: await solveFreshPow()
+      })
+    });
+    assert.equal(claimRes.status, 201, JSON.stringify(claimRes.json));
+    const nftId = claimRes.json.nft_id;
+    assert.equal(nftId.length, 66);
+
+    const profRev1Data = {
+      v: 1,
+      nft_id: nftId,
+      rev: 1,
+      prev_sig: null,
+      author_pubkey: alice.publicKey,
+      ts: Date.now(),
+      handle: 'treebeard',
+      display_name: 'Treebeard',
+      bio: 'Old-growth mapper',
+      avatar_sha256: null
+    };
+    const profRev1Sig = signData(profRev1Data, alice.privateKey);
+    const profPost1 = await fetchJson(`${BASE_URL}/tx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envelope: {
+          module: 'Entmoot',
+          request: 'profile_update',
+          data: profRev1Data,
+          sig: profRev1Sig,
+          access_hash: null
+        },
+        pow: await solveFreshPow()
+      })
+    });
+    assert.equal(profPost1.status, 201, JSON.stringify(profPost1.json));
+
+    const profLookup = await fetchJson(`${BASE_URL}/profile/@treebeard`);
+    assert.equal(profLookup.status, 200);
+    assert.equal(profLookup.json.profile.nft_id, nftId);
+
+    // Zero-fee edit rev 2 -> rename to @fangorn
+    const profRev2Data = {
+      ...profRev1Data,
+      rev: 2,
+      prev_sig: profRev1Sig,
+      ts: Date.now(),
+      handle: 'fangorn'
+    };
+    const profPost2 = await fetchJson(`${BASE_URL}/tx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envelope: {
+          module: 'Entmoot',
+          request: 'profile_update',
+          data: profRev2Data,
+          sig: signData(profRev2Data, alice.privateKey),
+          access_hash: null
+        },
+        pow: await solveFreshPow()
+      })
+    });
+    assert.equal(profPost2.status, 201);
+    assert.equal((await fetchJson(`${BASE_URL}/profile/@fangorn`)).status, 200);
+    console.log('4b) Username NFT claim + zero-fee handle rename (@treebeard -> @fangorn) OK');
+
+    // 4c. Admin pubkey challenge-response + overview + Modtools hide/unhide + signed mod list
+    const ch = await fetchJson(`${BASE_URL}/admin/challenge`, { method: 'POST' });
+    assert.equal(ch.status, 200);
+    const adminSess = await fetchJson(`${BASE_URL}/admin/session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pubkey: adminKey.publicKey,
+        nonce: ch.json.nonce,
+        sig: signMessage(`entmoot-admin-login|${ch.json.nonce}|${adminKey.publicKey}`, adminKey.privateKey)
+      })
+    });
+    assert.equal(adminSess.status, 200);
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${adminSess.json.token}`
+    };
+
+    const ov = await fetchJson(`${BASE_URL}/admin/overview`, { headers: authHeaders });
+    assert.equal(ov.status, 200);
+    assert.equal(ov.json.stats.trees, 1);
+
+    const modHide = await fetchJson(`${BASE_URL}/admin/moderate`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ targetType: 'tree', targetId: treeId, hidden: true, reason: 'e2e' })
+    });
+    assert.equal(modHide.status, 200);
+    assert.equal((await fetchJson(`${BASE_URL}/trees?q=querc`)).json.total, 0);
+
+    const modList = await fetchJson(`${BASE_URL}/moderation-list`);
+    assert.equal(modList.status, 200);
+    assert.ok(modList.json.data.hidden_trees.includes(treeId));
+    assert.ok(modList.json.sig);
+
+    // Restore tree so rev=2 & rev=3 tests continue cleanly
+    await fetchJson(`${BASE_URL}/admin/moderate`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ targetType: 'tree', targetId: treeId, hidden: false, reason: 'restore' })
+    });
+    console.log('4c) Admin pubkey auth, overview, Modtools hide/restore & signed mod list OK');
 
     // 5. Open SSE stream, verify unauthorized edit gets 409, then apply Alice rev=2 and check SSE delivery
     const sse = openSseListener();

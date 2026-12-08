@@ -23,18 +23,20 @@ entmoot-tree-maps/
 ├── mod/entmoot/              # Headless Saito module (symlinked into saito/node/mods/entmoot)
 │   ├── entmoot.js            # ModTemplate entry point (lifecycle + L1 relay + onConfirmation)
 │   ├── lib/
+│   │   ├── admin.js          # Pubkey-signed /admin auth, VPS metrics, config, Modtools export
 │   │   ├── api.js            # Express REST + SSE routes (/api/entmoot/*)
 │   │   ├── crypto.js         # Blake3 + secp256k1 44-char Saito keypairs & verification
-│   │   ├── database.js       # Embedded SQLite WAL + R*Tree + FTS5 + revision chains
+│   │   ├── database.js       # Embedded SQLite WAL + R*Tree + FTS5 + revision chains + NFT index
 │   │   ├── media.js          # Content-addressed WebP/JPEG/PNG store (magic bytes + SHA-256)
+│   │   ├── nft.js            # Bound-UTXO 3-slip NFT parser, mint sponsor, ownership verification
 │   │   ├── pow.js            # Self-hosted ALTCHA-compatible SHA-256 PoW + rate limits
 │   │   ├── schema.js         # Canonical JSON & strict v1 payload validators
 │   │   └── sse.js            # Server-Sent Events live map push hub
 │   └── test/                 # Node built-in unit test suites
 ├── web/                      # Mobile-first standalone SPA (Preact + Vite + MapLibre GL JS)
 │   └── src/
-│       ├── components/       # TreeMap, SearchBar, DirectorySheet, AddTreeSheet, TreeDetailSheet, IdentityModal
-│       ├── lib/              # Silent IndexedDB key, Blake3+secp256k1 signing, PoW, photo/EXIF pipeline, API
+│       ├── components/       # TreeMap, SearchBar, DirectorySheet, AddTreeSheet, TreeDetailSheet, IdentityModal, AdminModal
+│       ├── lib/              # Silent key, Passkey PRF, Blake3+secp256k1 signing, PoW, photo/EXIF pipeline, API
 │       └── styles/app.css    # Mobile-first safe-area & bottom-sheet CSS (adapts to desktop sidebars)
 ├── config/
 │   ├── modules.config.js     # Tracked single-module headless config (lite: [])
@@ -103,7 +105,13 @@ Health check: `curl http://127.0.0.1:12101/api/entmoot/health`
 | `GET /challenge` | Issues a self-hosted ALTCHA-compatible SHA-256 PoW challenge. |
 | `GET /trees` | Query trees by `bbox` (R\*Tree GeoJSON), `q` (FTS5 search across name/species/tags/author), `list`, `author`, `species`, `tag`, `sort` (`author`, `name`, `species`, `newest`, `oldest`), `order`, `limit`, `offset`. |
 | `GET /trees/:id` | Single tree detail plus full append-only signed revision history. |
+| `GET /species` | Crowdsourced species autocomplete (`?q=...`) ranked by mapped tree count. |
 | `GET /lists` | Public, curated, and NFT-gated list directory with tree counts. |
+| `GET /profile/:key` | Profile + Username NFT lookup by 44-char pubkey or `@handle`. |
+| `GET /username/check` | Live handle format & availability check. |
+| `POST /username/claim` | Sponsors a Pattern 1 `entmoot-handle` Bound-UTXO NFT mint (or dev fallback) behind PoW. |
+| `GET /moderation-list` | Node-signed Modtools JSON curation list (`hidden_trees`, `hidden_authors`). |
+| `POST /admin/*` & `GET /admin/*` | Pubkey-signed VPS admin dashboard (`ENTMOOT_ADMIN_PUBKEYS`, optional `ENTMOOT_ADMIN_LOCALHOST_ONLY=1`). |
 | `POST /media` | Uploads a compressed WebP/JPEG/PNG binary blob verified by magic bytes and `X-Content-Sha256`. |
 | `GET /media/:sha256` | Streams immutable content-addressed photos (`Cache-Control: immutable`). |
 | `POST /tx` | Verifies ALTCHA PoW + schema + `secp256k1` signature, enforces revision/auth rules, wraps into a Saito L1 TX, and broadcasts. |

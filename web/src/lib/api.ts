@@ -1,9 +1,14 @@
 import { solvePowChallenge, type PowChallenge } from './pow';
 import type {
+  AdminOverview,
+  AdminStatus,
+  ModerationQueueItem,
   QueryFilters,
+  SpeciesSuggestion,
   TreeGeoJsonCollection,
   TreeListInfo,
-  TreeRecord
+  TreeRecord,
+  UserProfile
 } from './types';
 
 const API_BASE = '/api/entmoot';
@@ -62,6 +67,122 @@ export function fetchLists(): Promise<{ ok: true; lists: TreeListInfo[] }> {
   return apiJson(`${API_BASE}/lists`);
 }
 
+export function fetchSpeciesSuggestions(
+  q = '',
+  limit = 20
+): Promise<{ ok: true; items: SpeciesSuggestion[] }> {
+  const sp = new URLSearchParams();
+  if (q.trim()) sp.set('q', q.trim());
+  sp.set('limit', String(limit));
+  return apiJson(`${API_BASE}/species?${sp.toString()}`);
+}
+
+export async function fetchProfile(pubkeyOrHandle: string): Promise<UserProfile | null> {
+  const res = await fetch(`${API_BASE}/profile/${encodeURIComponent(pubkeyOrHandle)}`);
+  if (res.status === 404) return null;
+  const data = await res.json().catch(() => null);
+  return data?.ok ? (data.profile as UserProfile) : null;
+}
+
+export function checkUsernameAvailability(
+  handle: string,
+  excludeNftId?: string
+): Promise<{ ok: true; handle: string; valid: boolean; available: boolean; reason?: string }> {
+  const sp = new URLSearchParams({ handle });
+  if (excludeNftId) sp.set('nft_id', excludeNftId);
+  return apiJson(`${API_BASE}/username/check?${sp.toString()}`);
+}
+
+export async function claimUsernameNft(
+  claim: { v: 1; author_pubkey: string; handle: string; ts: number },
+  sig: string
+): Promise<{ ok: true; nft_id: string; utxo_backed: boolean; mint_tx_sig: string | null }> {
+  const challenge = await apiJson<PowChallenge>(`${API_BASE}/challenge?scope=username`);
+  const pow = await solvePowChallenge(challenge);
+  return apiJson(`${API_BASE}/username/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ claim, sig, pow })
+  });
+}
+
+export function fetchAdminStatus(pubkey: string): Promise<AdminStatus> {
+  return apiJson(`${API_BASE}/admin/status?pubkey=${encodeURIComponent(pubkey)}`);
+}
+
+export async function loginAdminSession(
+  pubkey: string,
+  signMsg: (msg: string) => string
+): Promise<{ ok: true; token: string; pubkey: string; expiresAt: number }> {
+  const { nonce } = await apiJson<{ ok: true; nonce: string }>(`${API_BASE}/admin/challenge`, {
+    method: 'POST'
+  });
+  const sig = signMsg(`entmoot-admin-login|${nonce}|${pubkey}`);
+  return apiJson(`${API_BASE}/admin/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pubkey, nonce, sig })
+  });
+}
+
+export function fetchAdminOverview(token: string): Promise<AdminOverview> {
+  return apiJson(`${API_BASE}/admin/overview`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+}
+
+export function fetchAdminTrees(
+  token: string,
+  filter = 'all'
+): Promise<{ ok: true; total: number; items: ModerationQueueItem[] }> {
+  return apiJson(`${API_BASE}/admin/trees?filter=${encodeURIComponent(filter)}`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+}
+
+export function moderateTarget(
+  token: string,
+  payload: { targetType: 'tree' | 'author'; targetId: string; hidden: boolean; reason?: string }
+): Promise<{ ok: true; affected: number }> {
+  return apiJson(`${API_BASE}/admin/moderate`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function fetchAdminConfig(
+  token: string
+): Promise<{
+  ok: true;
+  runtime: { powDefaultMaxNumber: number; powMaxPerPubkeyPerWindow: number; localhostOnly: boolean };
+  saitoOptions: Record<string, unknown>;
+}> {
+  return apiJson(`${API_BASE}/admin/config`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+}
+
+export function updateAdminConfig(
+  token: string,
+  patch: { powDefaultMaxNumber?: number; powMaxPerPubkeyPerWindow?: number }
+): Promise<{
+  ok: true;
+  runtime: { powDefaultMaxNumber: number; powMaxPerPubkeyPerWindow: number };
+}> {
+  return apiJson(`${API_BASE}/admin/config`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify(patch)
+  });
+}
+
 export async function uploadMediaBlob(
   bytes: Uint8Array,
   mime: string,
@@ -106,5 +227,6 @@ export function subscribeEvents(
   es.addEventListener('tree_upsert', handler);
   es.addEventListener('tree_delete', handler);
   es.addEventListener('list_upsert', handler);
+  es.addEventListener('profile_update', handler);
   return () => es.close();
 }

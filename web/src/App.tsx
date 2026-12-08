@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import {
+  fetchAdminStatus,
   fetchLists,
+  fetchProfile,
   fetchTreeDetail,
   fetchTreesDirectory,
   fetchTreesGeoJson,
@@ -11,9 +13,11 @@ import type {
   QueryFilters,
   TreeGeoJsonCollection,
   TreeListInfo,
-  TreeRecord
+  TreeRecord,
+  UserProfile
 } from './lib/types';
 import { AddTreeSheet } from './components/AddTreeSheet';
+import { AdminModal } from './components/AdminModal';
 import { DirectorySheet } from './components/DirectorySheet';
 import { IdentityModal } from './components/IdentityModal';
 import { SearchBar } from './components/SearchBar';
@@ -35,6 +39,9 @@ export function App() {
   const gpsWatchRef = useRef<number | null>(null);
 
   const [identity, setIdentity] = useState<LocalIdentity | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(() => window.location.hash === '#admin');
   const [lists, setLists] = useState<TreeListInfo[]>([]);
   const [filters, setFilters] = useState<QueryFilters>({
     list: 'public',
@@ -67,12 +74,26 @@ export function App() {
     }, 3200);
   }, []);
 
-  // Silent cryptographic identity on first visit
+  // Silent cryptographic identity + profile/admin lookup on first visit
   useEffect(() => {
-    loadOrCreateIdentity().then(setIdentity).catch(console.error);
+    loadOrCreateIdentity()
+      .then((id) => {
+        setIdentity(id);
+        fetchProfile(id.publicKey).then(setProfile).catch(() => {});
+        fetchAdminStatus(id.publicKey)
+          .then((st) => setIsAdmin(Boolean(st.isAdmin)))
+          .catch(() => {});
+      })
+      .catch(console.error);
     fetchLists()
       .then((res) => setLists(res.lists))
       .catch(() => {});
+
+    const onHash = () => {
+      if (window.location.hash === '#admin') setAdminOpen(true);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   const refreshMapData = useCallback(
@@ -369,15 +390,43 @@ export function App() {
       {identityOpen && identity && (
         <IdentityModal
           identity={identity}
+          profile={profile}
+          isAdmin={isAdmin}
+          onProfileUpdated={(next) => {
+            setProfile(next);
+            refreshMapData();
+            if (mode.kind === 'directory') refreshDirectory();
+          }}
           onIdentityRestored={(next) => {
             setIdentity(next);
+            fetchProfile(next.publicKey).then(setProfile).catch(() => {});
+            fetchAdminStatus(next.publicKey)
+              .then((st) => setIsAdmin(Boolean(st.isAdmin)))
+              .catch(() => {});
             showToast('Device key restored.');
           }}
           onFilterMine={() => {
             setFilters((f) => ({ ...f, author: identity.publicKey }));
             setMode({ kind: 'directory' });
           }}
+          onOpenAdmin={() => setAdminOpen(true)}
           onClose={() => setIdentityOpen(false)}
+        />
+      )}
+
+      {adminOpen && identity && (
+        <AdminModal
+          identity={identity}
+          onModerationChanged={() => {
+            refreshMapData();
+            if (mode.kind === 'directory') refreshDirectory();
+          }}
+          onClose={() => {
+            setAdminOpen(false);
+            if (window.location.hash === '#admin') {
+              history.replaceState(null, '', window.location.pathname + window.location.search);
+            }
+          }}
         />
       )}
 

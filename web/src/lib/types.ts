@@ -117,3 +117,78 @@ export interface TreeGeoJsonCollection {
   meta?: { total: number; limit: number; offset: number };
   features: TreeGeoJsonFeature[];
 }
+
+export interface SpeciesSuggestion {
+  species_common: string | null;
+  species_scientific: string | null;
+  count: number;
+}
+
+export interface UserProfile {
+  nft_id: string;
+  handle: string;
+  display_name: string | null;
+  bio: string | null;
+  avatar_sha256: string | null;
+  owner_pubkey: string;
+  rev: number;
+  tip_sig: string;
+  updated_at: number;
+  utxo_backed: boolean;
+}
+
+export interface AdminStatus {
+  ok: true;
+  configured: boolean;
+  localhostOnly: boolean;
+  isAdmin: boolean;
+}
+
+export interface AdminOverview {
+  ok: true;
+  node: {
+    publicKey: string;
+    balanceNolan: string;
+    peerCount: number;
+    latestBlockId: number;
+    uptimeSec: number;
+  };
+  memory: {
+    rssMb: number;
+    heapUsedMb: number;
+    heapTotalMb: number;
+  };
+  storage: {
+    dbBytes: number;
+    mediaFiles: number;
+    mediaBytes: number;
+  };
+  stats: {
+    trees: number;
+    hiddenTrees: number;
+    revisions: number;
+    lists: number;
+    profiles: number;
+    trackedNfts: number;
+  };
+  config: {
+    powDefaultMaxNumber: number;
+    powMaxPerPubkeyPerWindow: number;
+    localhostOnly: boolean;
+    adminCount: number;
+  };
+}
+
+export interface ModerationQueueItem {
+  tree_id: string;
+  list_id: string;
+  name: string | null;
+  species_com: string | null;
+  species_sci: string | null;
+  original_author: string;
+  author_handle: string | null;
+  rev: number;
+  deleted: boolean;
+  mod_hidden: boolean;
+  updated_at: number;
+}

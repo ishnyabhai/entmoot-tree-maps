@@ -58,14 +58,21 @@ export function generateSaitoIdentity(): LocalIdentity {
 }
 
 /**
+ * Signs an arbitrary UTF-8 message string using Blake3 + compact 64-byte secp256k1 ECDSA.
+ * Byte-for-byte compatible with mod/entmoot/lib/crypto.js::signMessage and saito-core.
+ */
+export function signRawMessage(message: string, privateKeyHex: string): string {
+  const digest = blake3(new TextEncoder().encode(message));
+  const sig = secp.sign(digest, hexToBytes(privateKeyHex), { lowS: true });
+  return sig.toCompactHex();
+}
+
+/**
  * Signs canonical JSON data using Blake3 + compact 64-byte secp256k1 ECDSA.
  * Byte-for-byte compatible with mod/entmoot/lib/crypto.js and saito-core.
  */
 export function signCanonicalData(data: unknown, privateKeyHex: string): string {
-  const canonical = canonicalJson(data);
-  const digest = blake3(new TextEncoder().encode(canonical));
-  const sig = secp.sign(digest, hexToBytes(privateKeyHex), { lowS: true });
-  return sig.toCompactHex();
+  return signRawMessage(canonicalJson(data), privateKeyHex);
 }
 
 export function shortKey(pubkey: string): string {

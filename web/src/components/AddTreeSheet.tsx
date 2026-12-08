@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'preact/hooks';
-import { mediaUrl, submitSignedEnvelope, uploadMediaBlob } from '../lib/api';
+import {
+  fetchSpeciesSuggestions,
+  mediaUrl,
+  submitSignedEnvelope,
+  uploadMediaBlob
+} from '../lib/api';
 import { normalizeTags, uuidv7 } from '../lib/canonical';
 import { signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { processPhotoFile, type ProcessedPhoto } from '../lib/media';
-import type { TreePhoto, TreeRecord } from '../lib/types';
+import type { SpeciesSuggestion, TreePhoto, TreeRecord } from '../lib/types';
 
 interface AddTreeSheetProps {
   identity: LocalIdentity;
@@ -45,8 +50,15 @@ export function AddTreeSheet({
   );
   const [newPhotos, setNewPhotos] = useState<ProcessedPhoto[]>([]);
   const [exifSuggestion, setExifSuggestion] = useState<{ lat: number; lng: number } | null>(null);
+  const [speciesSuggestions, setSpeciesSuggestions] = useState<SpeciesSuggestion[]>([]);
   const [busyStatus, setBusyStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchSpeciesSuggestions('', 40)
+      .then((res) => setSpeciesSuggestions(res.items))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -272,22 +284,68 @@ export function AddTreeSheet({
             <input
               id="species-com"
               class="text-input"
+              list="species-common-list"
               placeholder="Coast Live Oak"
               maxLength={120}
               value={speciesCommon}
-              onInput={(e) => setSpeciesCommon((e.target as HTMLInputElement).value)}
+              onInput={(e) => {
+                const val = (e.target as HTMLInputElement).value;
+                setSpeciesCommon(val);
+                if (!speciesSci.trim()) {
+                  const match = speciesSuggestions.find(
+                    (s) => s.species_common && s.species_common.toLowerCase() === val.trim().toLowerCase()
+                  );
+                  if (match?.species_scientific) setSpeciesSci(match.species_scientific);
+                }
+              }}
             />
+            <datalist id="species-common-list">
+              {speciesSuggestions
+                .filter((s) => s.species_common)
+                .map((s) => (
+                  <option
+                    key={`c-${s.species_common}-${s.species_scientific || ''}`}
+                    value={s.species_common!}
+                  >
+                    {s.species_scientific ? `${s.species_scientific} (${s.count})` : `(${s.count})`}
+                  </option>
+                ))}
+            </datalist>
           </div>
           <div class="field">
             <label for="species-sci">Scientific Name</label>
             <input
               id="species-sci"
               class="text-input"
+              list="species-sci-list"
               placeholder="Quercus agrifolia"
               maxLength={120}
               value={speciesSci}
-              onInput={(e) => setSpeciesSci((e.target as HTMLInputElement).value)}
+              onInput={(e) => {
+                const val = (e.target as HTMLInputElement).value;
+                setSpeciesSci(val);
+                if (!speciesCommon.trim()) {
+                  const match = speciesSuggestions.find(
+                    (s) =>
+                      s.species_scientific &&
+                      s.species_scientific.toLowerCase() === val.trim().toLowerCase()
+                  );
+                  if (match?.species_common) setSpeciesCommon(match.species_common);
+                }
+              }}
             />
+            <datalist id="species-sci-list">
+              {speciesSuggestions
+                .filter((s) => s.species_scientific)
+                .map((s) => (
+                  <option
+                    key={`s-${s.species_scientific}-${s.species_common || ''}`}
+                    value={s.species_scientific!}
+                  >
+                    {s.species_common ? `${s.species_common} (${s.count})` : `(${s.count})`}
+                  </option>
+                ))}
+            </datalist>
           </div>
         </div>
 
