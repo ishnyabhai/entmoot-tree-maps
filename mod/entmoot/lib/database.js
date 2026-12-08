@@ -200,17 +200,17 @@ class EntmootDatabase {
       if (existingTree.original_author === authorPubkey) {
         return true;
       }
-      const list = this.db.prepare('SELECT * FROM lists WHERE list_id = ?').get(listId);
-      if (list && list.visibility === 'curated') {
-        if (list.owner_pubkey === authorPubkey) return true;
-        try {
-          const policy = JSON.parse(list.write_policy || '{}');
-          if (policy.mode === 'allowlist' && Array.isArray(policy.writers)) {
-            return policy.writers.includes(authorPubkey);
-          }
-        } catch {
-          return false;
+      const list = this.getListById(listId);
+      if (!list) return false;
+      if (list.owner_pubkey === authorPubkey) return true;
+      if (list.visibility === 'curated') {
+        if (list.write_policy?.mode === 'allowlist' && Array.isArray(list.write_policy.writers)) {
+          return list.write_policy.writers.includes(authorPubkey);
         }
+      }
+      if (list.visibility === 'private_e2e' && Array.isArray(list.members)) {
+        const m = list.members.find((x) => x.pubkey === authorPubkey);
+        return Boolean(m && (m.role === 'owner' || m.role === 'editor'));
       }
       return false;
     }
@@ -219,21 +219,31 @@ class EntmootDatabase {
     if (listId === 'public') {
       return true;
     }
-    const list = this.db.prepare('SELECT * FROM lists WHERE list_id = ?').get(listId);
+    const list = this.getListById(listId);
     if (!list) {
       return false;
     }
     if (list.owner_pubkey === authorPubkey) {
       return true;
     }
-    try {
-      const policy = JSON.parse(list.write_policy || '{}');
-      if (policy.mode === 'open') return true;
-      if (policy.mode === 'allowlist' && Array.isArray(policy.writers)) {
-        return policy.writers.includes(authorPubkey);
-      }
-    } catch {
-      return false;
+    if (list.visibility === 'private_e2e') {
+      const m = Array.isArray(list.members)
+        ? list.members.find((x) => x.pubkey === authorPubkey)
+        : null;
+      return Boolean(m && (m.role === 'owner' || m.role === 'editor'));
+    }
+    const policy = list.write_policy || {};
+    if (policy.mode === 'open') return true;
+    if (policy.mode === 'allowlist' && Array.isArray(policy.writers)) {
+      return policy.writers.includes(authorPubkey);
+    }
+    if (policy.mode === 'nft_holders' && list.visibility === 'nft_gated' && list.nft_gate) {
+      return this.doesPubkeyHoldMatchingNft({
+        ownerPubkey: authorPubkey,
+        nftType: list.nft_gate.type || 'entmoot-list',
+        creatorPubkey: list.nft_gate.creator || null,
+        nftId: list.nft_gate.nft_id || null
+      });
     }
     return false;
   }
@@ -853,19 +863,111 @@ class EntmootDatabase {
     };
   }
 
-  listPublicLists() {
-    return this.db
+  _parseListRow(row) {
+    if (!row) return null;
+    return {
+      list_id: row.list_id,
+      rev: row.rev,
+      tip_sig: row.tip_sig,
+      owner_pubkey: row.owner_pubkey,
+      visibility: row.visibility,
+      name: row.name,
+      description: row.description,
+      write_policy: JSON.parse(row.write_policy || '{"mode":"owner_only","writers":[]}'),
+      nft_gate: row.nft_gate_json ? JSON.parse(row.nft_gate_json) : null,
+      access_hash: row.access_hash,
+      key_epoch: row.key_epoch,
+      members: row.members_json ? JSON.parse(row.members_json) : [],
+      updated_at: row.updated_at,
+      tree_count: row.tree_count != null ? Number(row.tree_count) : undefined
+    };
+  }
+
+  getListById(listId) {
+    const row = this.db
+      .prepare(
+        `SELECT l.*,
+          (SELECT COUNT(*) FROM trees t WHERE t.list_id = l.list_id AND t.deleted = 0 AND t.mod_hidden = 0) AS tree_count
+         FROM lists l WHERE l.list_id = ?`
+      )
+      .get(listId);
+    return this._parseListRow(row);
+  }
+
+  doesPubkeyHoldMatchingNft({ ownerPubkey, nftType, creatorPubkey = null, nftId = null }) {
+    if (!ownerPubkey) return false;
+    const where = ['owner_pubkey = ?', 'nft_type = ?'];
+    const params = [ownerPubkey, nftType];
+    if (creatorPubkey) {
+      where.push('creator_pubkey = ?');
+      params.push(creatorPubkey);
+    }
+    if (nftId) {
+      where.push('nft_id = ?');
+      params.push(String(nftId).toLowerCase());
+    }
+    const row = this.db
+      .prepare(`SELECT nft_id FROM nft_tracking WHERE ${where.join(' AND ')} LIMIT 1`)
+      .get(...params);
+    return Boolean(row);
+  }
+
+  listPublicLists(viewerPubkey = null) {
+    const rows = this.db
       .prepare(
         `SELECT
-          l.list_id, l.visibility, l.name, l.description, l.owner_pubkey, l.updated_at,
+          l.*,
           COUNT(t.rowid) AS tree_count
         FROM lists l
         LEFT JOIN trees t ON t.list_id = l.list_id AND t.deleted = 0 AND t.mod_hidden = 0
-        WHERE l.visibility IN ('public', 'curated', 'nft_gated')
         GROUP BY l.list_id
         ORDER BY CASE WHEN l.list_id = 'public' THEN 0 ELSE 1 END, l.name ASC`
       )
       .all();
+
+    const visible = [];
+    for (const row of rows) {
+      const parsed = this._parseListRow(row);
+      if (parsed.visibility === 'private_e2e') {
+        if (!viewerPubkey) continue;
+        const memberEntry = parsed.members.find((m) => m.pubkey === viewerPubkey);
+        if (parsed.owner_pubkey !== viewerPubkey && !memberEntry) {
+          continue;
+        }
+        visible.push({
+          ...parsed,
+          my_role: parsed.owner_pubkey === viewerPubkey ? 'owner' : memberEntry?.role || 'reader',
+          my_wrapped_key: memberEntry
+            ? { wrapped_key: memberEntry.wrapped_key, iv: memberEntry.iv }
+            : null,
+          has_access: true
+        });
+      } else if (parsed.visibility === 'nft_gated') {
+        const hasAccess = Boolean(
+          viewerPubkey &&
+            (parsed.owner_pubkey === viewerPubkey ||
+              (parsed.nft_gate &&
+                this.doesPubkeyHoldMatchingNft({
+                  ownerPubkey: viewerPubkey,
+                  nftType: parsed.nft_gate.type || 'entmoot-list',
+                  creatorPubkey: parsed.nft_gate.creator || null,
+                  nftId: parsed.nft_gate.nft_id || null
+                })))
+        );
+        visible.push({
+          ...parsed,
+          members: [],
+          has_access: hasAccess
+        });
+      } else {
+        visible.push({
+          ...parsed,
+          members: [],
+          has_access: true
+        });
+      }
+    }
+    return visible;
   }
 
   /**

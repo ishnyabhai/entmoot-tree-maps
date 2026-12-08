@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const { canonicalJson, normalizeHandle, validateEnvelope } = require('./schema');
 const { verifyCanonical } = require('./crypto');
 const { MAX_MEDIA_BYTES } = require('./media');
-const { mintUsernameNft } = require('./nft');
+const { hasListPassAccess, mintListPassNft, mintUsernameNft } = require('./nft');
 const { mountAdminRoutes } = require('./admin');
 
 const RE_HANDLE = /^[a-z0-9][a-z0-9_-]{1,28}[a-z0-9]$/;
@@ -110,9 +110,27 @@ function mountEntmootRoutes(mod, expressapp, express) {
       return res.status(400).json({ ok: false, error: parsedBbox.error });
     }
 
+    const listId = req.query.list ? String(req.query.list) : 'public';
+    const viewer = req.query.viewer ? String(req.query.viewer) : null;
+
+    // Enforce Tier 3 Club / Pass-Gated read access & Tier 2 membership visibility
+    if (listId !== 'public' && listId !== 'all') {
+      const list = mod.db.getListById(listId);
+      if (!list) {
+        return res.status(404).json({ ok: false, error: 'list not found' });
+      }
+      if (list.visibility === 'nft_gated' && !hasListPassAccess(mod.db, list, viewer)) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Pass required to unlock this Club list',
+          list_visibility: 'nft_gated'
+        });
+      }
+    }
+
     const result = mod.db.queryTrees({
       bbox: parsedBbox ? parsedBbox.bbox : null,
-      list: req.query.list ? String(req.query.list) : 'public',
+      list: listId,
       author: req.query.author ? String(req.query.author) : null,
       species: req.query.species ? String(req.query.species) : null,
       tag: req.query.tag ? String(req.query.tag) : null,
@@ -146,9 +164,51 @@ function mountEntmootRoutes(mod, expressapp, express) {
     res.json({ ok: true, items: mod.db.getSpeciesSuggestions(q, limit) });
   });
 
-  // Public / curated / NFT-gated list directory
-  router.get('/lists', (_req, res) => {
-    res.json({ ok: true, lists: mod.db.listPublicLists() });
+  // Public, curated, NFT-gated, and viewer's invited private_e2e lists
+  router.get('/lists', (req, res) => {
+    const viewer = req.query.viewer ? String(req.query.viewer) : null;
+    res.json({ ok: true, lists: mod.db.listPublicLists(viewer) });
+  });
+
+  // Mint a transferable Bound-UTXO Split NFT (`entmoot-list`) for a Tier 3 Club list
+  router.post('/lists/mint-pass', jsonParser, async (req, res) => {
+    try {
+      const { mint, sig, pow } = req.body || {};
+      const powCheck = mod.pow.verifySolution(pow);
+      if (!powCheck.ok) {
+        return res.status(400).json({ ok: false, error: `PoW rejected: ${powCheck.error}` });
+      }
+      if (!mint || typeof mint !== 'object') {
+        return res.status(400).json({ ok: false, error: 'mint object required' });
+      }
+      if (typeof mint.owner_pubkey !== 'string' || !RE_BASE58_PUBKEY.test(mint.owner_pubkey)) {
+        return res.status(400).json({ ok: false, error: 'invalid owner_pubkey' });
+      }
+      if (!verifyCanonical(canonicalJson(mint), sig, mint.owner_pubkey)) {
+        return res.status(401).json({ ok: false, error: 'invalid secp256k1 mint signature' });
+      }
+
+      const minted = await mintListPassNft(mod.app, {
+        recipientPubkey: mint.owner_pubkey,
+        listId: String(mint.list_id || ''),
+        name: String(mint.name || 'Entmoot Club Pass').slice(0, 120),
+        quantity: Number(mint.quantity || 10)
+      });
+      mod.db.upsertNftTracking(minted.tuple, minted.tx_sig);
+
+      return res.status(201).json({
+        ok: true,
+        nft_id: minted.nft_id,
+        creator: minted.creator,
+        access_script: minted.access_script,
+        access_hash: minted.access_hash,
+        utxo_backed: minted.utxoBacked,
+        mint_tx_sig: minted.tx_sig
+      });
+    } catch (err) {
+      console.error('[Entmoot] POST /lists/mint-pass failed:', err);
+      return res.status(500).json({ ok: false, error: err.message });
+    }
   });
 
   // Profile lookup by 44-char pubkey or @handle
@@ -274,6 +334,35 @@ function mountEntmootRoutes(mod, expressapp, express) {
       bytes: saved.bytes,
       url: `/api/entmoot/media/${saved.sha256}`
     });
+  });
+
+  // Opaque AES-256-GCM encrypted photo upload for Tier 2 Private (Encrypted) lists
+  router.post('/media/encrypted', rawMediaParser, (req, res) => {
+    const expectedSha256 = req.get('X-Content-Sha256') || null;
+    if (!Buffer.isBuffer(req.body)) {
+      return res.status(400).json({ ok: false, error: 'expected raw encrypted binary body' });
+    }
+    const saved = mod.media.putEncrypted(req.body, expectedSha256);
+    if (!saved.ok) {
+      return res.status(400).json(saved);
+    }
+    return res.status(201).json({
+      ok: true,
+      sha256: saved.sha256,
+      bytes: saved.bytes,
+      url: `/api/entmoot/media/encrypted/${saved.sha256}`
+    });
+  });
+
+  router.get('/media/encrypted/:sha256', (req, res) => {
+    const found = mod.media.locateEncrypted(String(req.params.sha256).toLowerCase());
+    if (!found) {
+      return res.status(404).json({ ok: false, error: 'encrypted media not found' });
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    fs.createReadStream(found.filePath).pipe(res);
   });
 
   // Immutable cached photo streaming

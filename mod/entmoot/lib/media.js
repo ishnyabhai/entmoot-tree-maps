@@ -102,6 +102,51 @@ class MediaStore {
   }
 
   /**
+   * Store an opaque client-encrypted binary blob (AES-256-GCM ciphertext for Tier 2 private lists).
+   * Server never inspects plaintext pixels; integrity is enforced via SHA-256 content hash.
+   */
+  putEncrypted(buffer, expectedSha256 = null) {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 28) {
+      return { ok: false, error: 'encrypted media payload too small' };
+    }
+    if (buffer.length > MAX_MEDIA_BYTES + 64) {
+      return { ok: false, error: `encrypted media exceeds ${MAX_MEDIA_BYTES} byte limit` };
+    }
+    const actualHash = sha256Hex(buffer);
+    if (expectedSha256 && expectedSha256 !== actualHash) {
+      return { ok: false, error: 'sha256 mismatch between header and uploaded ciphertext' };
+    }
+
+    const dir = path.join(this.baseDir, 'enc', actualHash.slice(0, 2), actualHash.slice(2, 4));
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = path.join(dir, `${actualHash}.bin`);
+    if (!fs.existsSync(filePath)) {
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, buffer);
+      fs.renameSync(tmpPath, filePath);
+    }
+
+    return {
+      ok: true,
+      sha256: actualHash,
+      mime: 'application/octet-stream',
+      bytes: buffer.length,
+      filePath
+    };
+  }
+
+  locateEncrypted(hash) {
+    if (typeof hash !== 'string' || !RE_HEX_64.test(hash)) {
+      return null;
+    }
+    const candidate = path.join(this.baseDir, 'enc', hash.slice(0, 2), hash.slice(2, 4), `${hash}.bin`);
+    if (fs.existsSync(candidate)) {
+      return { filePath: candidate, mime: 'application/octet-stream' };
+    }
+    return null;
+  }
+
+  /**
    * Look up a stored media blob by its 64-char lowercase hex SHA-256 digest.
    */
   locate(hash) {
