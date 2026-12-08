@@ -625,3 +625,138 @@ test('read/write separation: revoked private member loses edit rights, and publi
   assert.equal(db.applyTreeUpsert(hijack).ok, false);
   db.close();
 });
+
+test('sync-peer: hydrates verified lists, profiles, trees, and photos while rejecting forged envelopes', async () => {
+  const { syncFromPeer } = require('../../../scripts/sync-peer.cjs');
+  const srcDb = new EntmootDatabase(':memory:');
+  const destDb = new EntmootDatabase(':memory:');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'entmoot-sync-test-'));
+  const srcMedia = new MediaStore(path.join(tmpRoot, 'src'));
+  const destMedia = new MediaStore(path.join(tmpRoot, 'dest'));
+
+  try {
+    const owner = generateKeypair();
+    const attacker = generateKeypair();
+    const listId = '0194f1c2-8888-7000-8000-000000000888';
+
+    // Tiny valid 1x1 PNG
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex'
+    );
+    const photoHash = sha256Hex(pngBytes);
+    assert.equal(srcMedia.put(pngBytes, photoHash).ok, true);
+
+    assert.equal(
+      srcDb.applyListUpsert(
+        signedEnvelope(
+          'list_upsert',
+          {
+            v: 1,
+            list_id: listId,
+            rev: 1,
+            prev_sig: null,
+            owner_pubkey: owner.publicKey,
+            ts: 1765148400000,
+            visibility: 'curated',
+            name: 'Swarm Heritage Map',
+            description: 'Synced across VPS nodes',
+            write_policy: { mode: 'owner_only', writers: [] }
+          },
+          owner.privateKey
+        )
+      ).status,
+      'created'
+    );
+
+    assert.equal(
+      srcDb.applyTreeUpsert(
+        signedEnvelope(
+          'tree_upsert',
+          {
+            v: 1,
+            tree_id: '0194f1c2-8888-7000-8000-000000000001',
+            rev: 1,
+            prev_sig: null,
+            list_id: listId,
+            author_pubkey: owner.publicKey,
+            ts: 1765148410000,
+            visibility: 'curated',
+            payload: {
+              lat: 37.77,
+              lng: -122.43,
+              name: 'Verified Swarm Sequoia',
+              photos: [{ sha256: photoHash, thumb_sha256: photoHash, w: 1, h: 1, mime: 'image/png' }]
+            }
+          },
+          owner.privateKey
+        ),
+        'tx_swarm_1'
+      ).status,
+      'created'
+    );
+
+    // Mock peer HTTP endpoint, injecting one forged tree signed by the wrong key
+    const batch = srcDb.exportSyncBatch({ since: 0 });
+    const forged = {
+      envelope: {
+        module: 'Entmoot',
+        request: 'tree_upsert',
+        data: {
+          v: 1,
+          tree_id: '0194f1c2-8888-7000-8000-000000000099',
+          rev: 1,
+          prev_sig: null,
+          list_id: 'public',
+          author_pubkey: owner.publicKey,
+          ts: 1765148420000,
+          visibility: 'public',
+          payload: { lat: 37.77, lng: -122.43, name: 'Forged Impersonator Tree' }
+        },
+        opt: { client: 'evil' },
+        sig: signData({ forged: true }, attacker.privateKey),
+        access_hash: null
+      },
+      tx_sig: 'tx_evil',
+      indexed_at: Date.now()
+    };
+
+    const mockFetch = async (url) => {
+      if (url.includes('/api/entmoot/sync')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            ...batch,
+            tree_revisions: [...batch.tree_revisions, forged]
+          })
+        };
+      }
+      if (url.endsWith(`/api/entmoot/media/${photoHash}`)) {
+        return { ok: true, status: 200, arrayBuffer: async () => pngBytes };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    const stats = await syncFromPeer({
+      peerUrl: 'https://seed.entmoot.test',
+      db: destDb,
+      mediaStore: destMedia,
+      fetchImpl: mockFetch
+    });
+
+    assert.equal(stats.listsApplied, 1);
+    assert.equal(stats.revisionsApplied, 1);
+    assert.equal(stats.rejected, 1);
+    assert.equal(stats.mediaDownloaded, 1);
+    assert.ok(destDb.getListById(listId));
+    assert.equal(destDb.getTreeById('0194f1c2-8888-7000-8000-000000000001').name, 'Verified Swarm Sequoia');
+    assert.equal(destDb.getTreeById('0194f1c2-8888-7000-8000-000000000099'), null);
+    assert.ok(destMedia.locate(photoHash));
+  } finally {
+    srcDb.close();
+    destDb.close();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

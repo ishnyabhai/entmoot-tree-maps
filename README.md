@@ -31,20 +31,25 @@ entmoot-tree-maps/
 │   │   ├── nft.js            # Bound-UTXO 3-slip NFT parser, mint sponsor, ownership verification
 │   │   ├── pow.js            # Self-hosted ALTCHA-compatible SHA-256 PoW + rate limits
 │   │   ├── schema.js         # Canonical JSON & strict v1 payload validators
-│   │   └── sse.js            # Server-Sent Events live map push hub
+│   │   ├── sse.js            # Server-Sent Events live map push hub
+│   │   └── viewer-auth.js    # Anti-spoof secp256k1 challenge-response viewer sessions
 │   └── test/                 # Node built-in unit test suites
-├── web/                      # Mobile-first standalone SPA (Preact + Vite + MapLibre GL JS)
+├── web/                      # Mobile-first Zen minimalist SPA (Preact + Vite + MapLibre GL JS)
 │   └── src/
-│       ├── components/       # TreeMap, SearchBar, DirectorySheet, AddTreeSheet, TreeDetailSheet, IdentityModal, ListsModal, AdminModal
-│       ├── lib/              # Silent key, Passkey PRF, AES-GCM/ECDH E2E, Blake3+secp256k1, PoW, photo/EXIF, list-meta, API
-│       └── styles/app.css    # Mobile-first safe-area & bottom-sheet CSS (adapts to desktop sidebars)
+│       ├── components/       # TreeMap, SearchBar, DirectorySheet, AddTreeSheet, TreeDetailSheet, IdentityModal, ListsModal, AdminModal, Icons
+│       ├── lib/              # Silent key, Passkey PRF, AES-GCM/ECDH multi-epoch keyring, Blake3+secp256k1, PoW, photo/EXIF, list-meta, API
+│       └── styles/app.css    # Warm botanical glass theme & safe-area responsive bottom sheets
 ├── config/
 │   ├── modules.config.js     # Tracked single-module headless config (lite: [])
 │   └── options.local.conf    # Local standalone Saito node template
+├── deploy/                   # $5 VPS production configs (Caddyfile, nginx.conf, systemd unit, env template, online backup.sh)
 ├── scripts/
 │   ├── setup.sh              # Clones/pins SaitoTech/saito, links mod/entmoot & configs
+│   ├── build-vps-bundle.sh   # Pre-builds web/dist and strips ~95 unused Saito mods for $5 VPS deploy
+│   ├── sync-peer.cjs         # Trustless swarm catch-up CLI (re-verifies secp256k1 sigs + mirrors photos)
 │   ├── verify-boot.sh        # Headless boot smoke test
 │   └── verify-e2e.cjs        # Full live Saito L1 + REST + Media + SSE end-to-end test
+├── .github/workflows/ci.yml  # Automated backend unit tests + frontend typecheck/build
 ├── docs/
 │   └── schema.md             # Canonical on-chain transaction schema specification (v1)
 ├── progress.md               # Engineering progress log & verified Saito context
@@ -94,6 +99,35 @@ npm --prefix web run build
 ```
 
 Health check: `curl http://127.0.0.1:12101/api/entmoot/health`
+
+---
+
+## Deploying to a \$5/month VPS & Joining the Swarm
+
+Anyone can spin up an independent Entmoot VPS without running webpack or Rust builds on the server:
+
+```bash
+# 1. Build lean VPS bundle locally (compiles web/dist & strips ~95 unused Saito mods)
+./scripts/build-vps-bundle.sh
+
+# 2. Copy dist/vps-bundle/ to /opt/entmoot on your VPS and install production Node deps
+cd /opt/entmoot/saito-node && npm ci --omit=dev
+
+# 3. Configure admin pubkey(s), HTTPS reverse proxy (required for mobile GPS), and systemd
+sudo cp /opt/entmoot/deploy/entmoot.env.example /etc/entmoot/entmoot.env
+sudo cp /opt/entmoot/deploy/Caddyfile /etc/caddy/Caddyfile         # or deploy/nginx.conf
+sudo cp /opt/entmoot/deploy/entmoot.service /etc/systemd/system/entmoot.service
+sudo systemctl daemon-reload && sudo systemctl enable --now entmoot
+
+# 4. Catch up historical trees, lists, profiles & photos from any existing swarm node
+#    (re-verifies every secp256k1 signature and SHA-256 photo hash locally)
+node /opt/entmoot/scripts/sync-peer.cjs \
+  --peer https://seed.example.org \
+  --db /opt/entmoot/data/entmoot/entmoot.sqlite \
+  --media-dir /opt/entmoot/data/entmoot/media
+```
+
+For automated daily zero-downtime backups (atomic SQLite `VACUUM INTO` snapshot + media archive), schedule `deploy/backup.sh` via cron.
 
 ---
 

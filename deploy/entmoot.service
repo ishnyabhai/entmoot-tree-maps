@@ -1,0 +1,36 @@
+# systemd unit for Entmoot headless Saito node on a 1–2 GB RAM $5 VPS.
+# Install to /etc/systemd/system/entmoot.service, then:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now entmoot
+
+[Unit]
+Description=Entmoot Headless Saito Tree Map Node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=entmoot
+Group=entmoot
+WorkingDirectory=/opt/entmoot/saito-node
+Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--max-old-space-size=1024
+Environment=ENTMOOT_DATA_DIR=/opt/entmoot/data/entmoot
+EnvironmentFile=-/etc/entmoot/entmoot.env
+ExecStart=/usr/bin/npm start
+Restart=on-failure
+RestartSec=5
+
+# Memory safety caps for $5 VPS
+MemoryHigh=1200M
+MemoryMax=1536M
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/entmoot/data /opt/entmoot/saito-node/data /opt/entmoot/saito-node/logs
+
+[Install]
+WantedBy=multi-user.target

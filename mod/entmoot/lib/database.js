@@ -52,6 +52,7 @@ class EntmootDatabase {
         access_hash    TEXT,
         key_epoch      INTEGER NOT NULL DEFAULT 1,
         members_json   TEXT,
+        envelope_json  TEXT,
         updated_at     INTEGER NOT NULL
       );
 
@@ -64,6 +65,7 @@ class EntmootDatabase {
         owner_pubkey   TEXT NOT NULL,
         rev            INTEGER NOT NULL,
         tip_sig        TEXT NOT NULL,
+        envelope_json  TEXT,
         updated_at     INTEGER NOT NULL
       );
 
@@ -166,6 +168,18 @@ class EntmootDatabase {
         '{"mode":"open","writers":[]}', NULL, NULL, 1, NULL, 0
       );
     `);
+
+    // Safe column migrations for databases created prior to signed envelope export
+    for (const stmt of [
+      'ALTER TABLE lists ADD COLUMN envelope_json TEXT',
+      'ALTER TABLE profiles ADD COLUMN envelope_json TEXT'
+    ]) {
+      try {
+        this.db.exec(stmt);
+      } catch {
+        // column already exists
+      }
+    }
   }
 
   close() {
@@ -500,14 +514,23 @@ class EntmootDatabase {
   /**
    * Apply a validated & signature-verified list_upsert manifest.
    */
-  applyListUpsert(envelope) {
+  applyListUpsert(envelope, { allowSnapshot = false } = {}) {
     const data = envelope.data;
     return this._runInTx(() => {
       const existing = this.db.prepare('SELECT * FROM lists WHERE list_id = ?').get(data.list_id);
       if (existing && existing.rev === data.rev && existing.tip_sig === envelope.sig) {
         return { ok: true, status: 'duplicate', list_id: data.list_id, rev: data.rev };
       }
-      if (data.rev === 1) {
+      if (allowSnapshot) {
+        if (existing) {
+          if (existing.owner_pubkey !== data.owner_pubkey) {
+            return { ok: false, error: 'only list owner can update manifest' };
+          }
+          if (data.rev <= existing.rev) {
+            return { ok: true, status: 'duplicate', list_id: data.list_id, rev: existing.rev };
+          }
+        }
+      } else if (data.rev === 1) {
         if (existing) return { ok: false, error: 'list_id already exists' };
       } else {
         if (!existing) return { ok: false, error: 'list_id does not exist' };
@@ -523,8 +546,8 @@ class EntmootDatabase {
         .prepare(
           `INSERT INTO lists (
             list_id, rev, tip_sig, owner_pubkey, visibility, name, description,
-            write_policy, nft_gate_json, access_hash, key_epoch, members_json, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            write_policy, nft_gate_json, access_hash, key_epoch, members_json, envelope_json, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(list_id) DO UPDATE SET
             rev = excluded.rev,
             tip_sig = excluded.tip_sig,
@@ -536,6 +559,7 @@ class EntmootDatabase {
             access_hash = excluded.access_hash,
             key_epoch = excluded.key_epoch,
             members_json = excluded.members_json,
+            envelope_json = excluded.envelope_json,
             updated_at = excluded.updated_at`
         )
         .run(
@@ -551,6 +575,7 @@ class EntmootDatabase {
           envelope.access_hash || null,
           data.key_epoch || 1,
           data.members ? JSON.stringify(data.members) : null,
+          JSON.stringify(envelope),
           data.ts
         );
 
@@ -561,7 +586,7 @@ class EntmootDatabase {
   /**
    * Apply a Pattern 1 profile_update (caller must verify live slip2 NFT ownership first).
    */
-  applyProfileUpdate(envelope) {
+  applyProfileUpdate(envelope, { allowSnapshot = false } = {}) {
     const data = envelope.data;
     const handle = data.handle.toLowerCase();
 
@@ -570,7 +595,11 @@ class EntmootDatabase {
       if (existing && existing.rev === data.rev && existing.tip_sig === envelope.sig) {
         return { ok: true, status: 'duplicate', nft_id: data.nft_id, handle };
       }
-      if (data.rev === 1) {
+      if (allowSnapshot) {
+        if (existing && data.rev <= existing.rev) {
+          return { ok: true, status: 'duplicate', nft_id: data.nft_id, handle: existing.handle };
+        }
+      } else if (data.rev === 1) {
         if (existing) return { ok: false, error: 'profile for nft_id already exists' };
       } else {
         if (!existing) return { ok: false, error: 'profile does not exist' };
@@ -588,8 +617,8 @@ class EntmootDatabase {
       this.db
         .prepare(
           `INSERT INTO profiles (
-            nft_id, handle, display_name, bio, avatar_sha256, owner_pubkey, rev, tip_sig, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            nft_id, handle, display_name, bio, avatar_sha256, owner_pubkey, rev, tip_sig, envelope_json, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(nft_id) DO UPDATE SET
             handle = excluded.handle,
             display_name = excluded.display_name,
@@ -598,6 +627,7 @@ class EntmootDatabase {
             owner_pubkey = excluded.owner_pubkey,
             rev = excluded.rev,
             tip_sig = excluded.tip_sig,
+            envelope_json = excluded.envelope_json,
             updated_at = excluded.updated_at`
         )
         .run(
@@ -609,6 +639,7 @@ class EntmootDatabase {
           data.author_pubkey,
           data.rev,
           envelope.sig,
+          JSON.stringify(envelope),
           data.ts
         );
 
@@ -1211,15 +1242,29 @@ class EntmootDatabase {
         indexed_at: r.indexed_at
       }));
 
-    const lists = this.db
+    const listRows = this.db
       .prepare(
         `SELECT * FROM lists
          WHERE list_id != 'public' AND updated_at > ?
          ORDER BY updated_at ASC
          LIMIT 200`
       )
+      .all(safeSince);
+
+    const lists = listRows.map((r) => this._parseListRow(r));
+    const listEnvelopes = listRows
+      .filter((r) => Boolean(r.envelope_json))
+      .map((r) => ({ envelope: JSON.parse(r.envelope_json), updated_at: r.updated_at }));
+
+    const profileEnvelopes = this.db
+      .prepare(
+        `SELECT envelope_json, updated_at FROM profiles
+         WHERE envelope_json IS NOT NULL AND updated_at > ?
+         ORDER BY updated_at ASC
+         LIMIT 500`
+      )
       .all(safeSince)
-      .map((r) => this._parseListRow(r));
+      .map((r) => ({ envelope: JSON.parse(r.envelope_json), updated_at: r.updated_at }));
 
     const trackedNfts = this.db
       .prepare(
@@ -1238,6 +1283,8 @@ class EntmootDatabase {
       cursor: lastIndexedAt,
       tree_revisions: treeRevisions,
       lists,
+      list_envelopes: listEnvelopes,
+      profile_envelopes: profileEnvelopes,
       tracked_nfts: trackedNfts
     };
   }

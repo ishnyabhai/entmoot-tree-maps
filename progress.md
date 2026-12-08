@@ -14,7 +14,8 @@ Living handoff document capturing completed milestones, verified `SaitoTech/sait
 | **Phase 2 (Identity & Admin)** | Crowdsourced species autocomplete, live Bound-UTXO NFT tracking, Pattern 1 Editable Username NFTs (`entmoot-handle`), WebAuthn PRF Passkey backup, Modtools + pubkey-signed `/admin` panel | **Done** |
 | **Phase 3 (Permissioned Lists)** | Tier 2 Private E2E (AES-256-GCM + ECDH + key-epoch revocation + encrypted photos), Tier 4 Curated Public, Tier 3 Club Pass-Gated Split NFT (`entmoot-list`) + RustScript (`CHECKOWNNFTWHERE`), plain-English List UI | **Done** |
 | **UI Polish (Zen Minimalism)** | Warm botanical paper theme (`#faf9f5` glass), monochrome SVG icons (`Icons.tsx`), airy bottom dock (`Trees` / GPS / `+ Add`), editorial serif titles, hairline metadata rows, progressive disclosure on forms/details/recovery; visually verified at `390×844` & `1280×800` | **Done** |
-| **Phase 4 (VPS Deploy)** | Swarm peer sync CLI (`scripts/sync-peer.cjs`), CI-only build, strip unused `saito/node/mods/*` & `rust/`, Caddy/Nginx + HTTPS, systemd memory caps, automated SQLite/media backups, GitHub Actions CI | **Next** |
+| **Read/Write Separation** | Independent Read (`Everyone`, `Club Pass Holders`, `Invited Only`) vs Write (`Only Me`, `Approved Editors`, `Anyone who can view`) policies, `can_write` API flag, inline `Read-only` dock badge, unified Manage Access UI (`Reader` ↔ `Editor` toggle & allowlist editor management) | **Done** |
+| **Phase 4 (VPS Deploy & Swarm)** | Trustless peer hydration CLI (`scripts/sync-peer.cjs` with signed list/profile/tree envelope verification + SHA-256 photo mirroring), lean VPS bundle builder (`scripts/build-vps-bundle.sh`), `deploy/Caddyfile`, `deploy/nginx.conf`, `deploy/entmoot.service`, `deploy/entmoot.env.example`, online `deploy/backup.sh`, and `.github/workflows/ci.yml` | **Done** |
 
 ---
 
@@ -81,18 +82,17 @@ Keep these verified facts in mind when modifying backend/NFT/crypto code:
 
 ## Verified Test Suites
 
-- **Unit tests (`node --test mod/entmoot/test/*.test.js`):** 23/23 passing (~212 ms) — schema canonicalization & validation, Blake3+secp256k1 signing, R\*Tree bbox, FTS5 search, sorting, crowdsourced species autocomplete, Bound-UTXO 3-slip NFT parsing, transferable Username NFT ownership (`slip2` transfer moves edit rights), admin pubkey challenge-response + loopback guard, signed viewer bearer auth (anti-spoof), swarm `/sync` signed envelope export, Tier 2 private membership isolation, Tier 4 curated allowlist, Tier 3 RustScript `CHECKOWNNFTWHERE` + Split NFT gating, opaque encrypted media, revision chains, soft-delete audit log, Modtools, ALTCHA PoW.
+- **Unit tests (`node --test mod/entmoot/test/*.test.js`):** 26/26 passing (~250 ms) — schema canonicalization & validation, Blake3+secp256k1 signing, R\*Tree bbox, FTS5 search, sorting, crowdsourced species autocomplete, Bound-UTXO 3-slip NFT parsing, transferable Username NFT ownership (`slip2` transfer moves edit rights), admin pubkey challenge-response + loopback guard, signed viewer bearer auth (anti-spoof), independent Read vs Write access enforcement & `can_write` accuracy, trustless peer swarm sync (`sync-peer.cjs` verifying signatures + mirroring photos + rejecting forged envelopes), Tier 2 private membership isolation, Tier 4 curated allowlist, Tier 3 RustScript `CHECKOWNNFTWHERE` + Split NFT gating, opaque encrypted media, revision chains, soft-delete audit log, Modtools, ALTCHA PoW.
 - **Boot smoke test (`./scripts/verify-boot.sh`):** Passes.
 - **Live E2E test (`node scripts/verify-e2e.cjs`):** 9/9 stages passing against a real single-module headless Saito node (`277 MB` dev `ts-node` RSS): boot, media upload/fetch, ALTCHA PoW + replay block, Saito L1 `tree_upsert`, R\*Tree GeoJSON + FTS5 + species autocomplete, Username NFT claim + zero-fee rename (`@treebeard -> @fangorn`), admin pubkey auth + overview + Modtools hide/restore + signed mod list, signed viewer bearer auth + Phase 3 Club Split NFT pass gating (`403`/`200` on both `/trees` and `/trees/:id`) + encrypted media store + swarm `/sync`, `409` unauthorized edit + `rev=2` SSE delivery, and `rev=3` soft-delete audit trail.
 - **Client E2E crypto verification:** Verified browser `secp256k1` ECDH X-coordinate + AES-256-GCM multi-epoch `ListKeyring` wrap/unwrap round-trip (remaining members retain prior epoch keys after revocation so older trees stay readable while removed members are locked out of new trees).
-- **Frontend build (`npm --prefix web run build`):** `tsc --noEmit` + Vite production build pass with 0 errors in ~1s (`index.js` = `62.75 KB` gz including all Phase 1–3 UI, SVG icons & crypto; `index.css` = `13.08 KB` gz; `maplibre` chunk = `283.72 KB` gz).
+- **Frontend build (`npm --prefix web run build`):** `tsc --noEmit` + Vite production build pass with 0 errors in ~1s (`index.js` = `64.25 KB` gz including all Phase 1–3 UI, Read/Write access controls, SVG icons & crypto; `index.css` = `13.08 KB` gz; `maplibre` chunk = `283.72 KB` gz).
 - **Live browser verification (Zen UI pass):** Verified at both mobile (`390×844`) and desktop (`1280×800`) against live headless Saito node + Vite dev server: `0` console/page errors, `0` horizontal overflow, clean attribution clearance, unclipped placeholders, collapsed progressive disclosures on Add Tree / Tree Detail / Identity backup.
 
 ---
 
-## Immediate Next Steps (Phase 4 — \$5 VPS Deployment & Hardening)
+## All Core Phases Complete — Optional Future Enhancements
 
-1. **Deployment bundle & strip script (`scripts/build-vps-bundle.sh`):** Pre-build `web/dist/` locally or in CI, copy only `saito/node/` core + `mod/entmoot/` (strip all ~95 unused `mods/*` folders and `saito/rust/` source) so the VPS never runs webpack or heavy builds.
-2. **Reverse proxy & HTTPS (`deploy/Caddyfile` & `deploy/nginx.conf`):** Serve static `web/dist/`, serve public photo blobs directly from disk with `immutable` headers, reverse-proxy `/api/entmoot/*` (with SSE `X-Accel-Buffering: no`) to `127.0.0.1:12101`, and automatic Let's Encrypt TLS (required for mobile GPS!).
-3. **systemd service & backup scripts (`deploy/entmoot.service`, `deploy/backup.sh`):** `NODE_OPTIONS="--max-old-space-size=1024"`, `MemoryMax`, `Restart=on-failure`, `ENTMOOT_ADMIN_PUBKEYS` / `ENTMOOT_ADMIN_LOCALHOST_ONLY`, and safe online SQLite `.backup` cron script.
-4. **GitHub Actions CI workflow (`.github/workflows/ci.yml`):** Automated unit tests + frontend typecheck/build on every push.
+1. **Self-hosted PMTiles vector basemap escape hatch:** Only if OpenFreeMap ever throttles or offline field maps are needed.
+2. **Saito Vault / Store UI interoperability:** Optional if users later want to browse `entmoot-handle` / `entmoot-list` NFTs inside Saito's stock Vault UI.
+3. **Photo EXIF & offline queue sync:** Queue tree submissions in IndexedDB when completely offline in deep forest and auto-broadcast once signal returns.

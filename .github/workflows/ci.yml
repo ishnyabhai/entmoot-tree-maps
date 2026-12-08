@@ -1,0 +1,33 @@
+name: Entmoot CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install minimal backend crypto dependencies for unit tests
+        run: npm install --no-save blake3 secp256k1 base-58
+
+      - name: Run Entmoot backend unit tests
+        run: node --test mod/entmoot/test/*.test.js
+
+      - name: Install web SPA dependencies
+        run: npm --prefix web ci
+
+      - name: Typecheck & build web SPA
+        run: npm --prefix web run build

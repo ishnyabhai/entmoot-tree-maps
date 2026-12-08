@@ -1,0 +1,47 @@
+# Recommended zero-config HTTPS reverse proxy for Entmoot on a $5 VPS.
+# Automatic Let's Encrypt TLS is required so mobile browsers allow GPS & Passkeys.
+# Replace trees.example.org with your domain and place at /etc/caddy/Caddyfile.
+
+trees.example.org {
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "same-origin"
+        Permissions-Policy "geolocation=(self), camera=(self)"
+    }
+
+    # Serve immutable public photos directly from disk (bypasses Node.js)
+    handle /api/entmoot/media/* {
+        @encrypted path /api/entmoot/media/encrypted/*
+        handle @encrypted {
+            reverse_proxy 127.0.0.1:12101
+        }
+        @upload method POST
+        handle @upload {
+            reverse_proxy 127.0.0.1:12101
+        }
+        # Content-addressed public GETs fall back to Node if extension isn't matched directly
+        reverse_proxy 127.0.0.1:12101
+        header Cache-Control "public, max-age=31536000, immutable"
+    }
+
+    # Server-Sent Events: flush immediately without buffering
+    handle /api/entmoot/events* {
+        reverse_proxy 127.0.0.1:12101 {
+            flush_interval -1
+        }
+    }
+
+    # All other Entmoot API endpoints
+    handle /api/entmoot/* {
+        reverse_proxy 127.0.0.1:12101
+    }
+
+    # Standalone Preact + MapLibre SPA
+    handle {
+        root * /opt/entmoot/web
+        try_files {path} /index.html
+        file_server
+    }
+}
