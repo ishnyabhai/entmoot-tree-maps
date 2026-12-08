@@ -63,12 +63,29 @@ export interface TreeRecord {
   revisions?: TreeRevision[];
 }
 
+export interface ListMemberEntry {
+  pubkey: string;
+  role: 'owner' | 'editor' | 'reader';
+  wrapped_key: string;
+  iv: string;
+}
+
 export interface TreeListInfo {
   list_id: string;
-  visibility: string;
+  rev?: number;
+  tip_sig?: string | null;
+  visibility: 'public' | 'private_e2e' | 'nft_gated' | 'curated' | string;
   name: string;
   description: string | null;
   owner_pubkey: string;
+  write_policy?: { mode: 'open' | 'owner_only' | 'allowlist' | 'nft_holders'; writers?: string[] };
+  nft_gate?: { type: string; creator: string; nft_id?: string | null } | null;
+  access_hash?: string | null;
+  key_epoch?: number;
+  members?: ListMemberEntry[];
+  my_role?: 'owner' | 'editor' | 'reader';
+  my_wrapped_key?: { wrapped_key: string; iv: string } | null;
+  has_access?: boolean;
   updated_at: number;
   tree_count: number;
 }

@@ -3,18 +3,26 @@ import {
   fetchSpeciesSuggestions,
   mediaUrl,
   submitSignedEnvelope,
+  uploadEncryptedMediaBlob,
   uploadMediaBlob
 } from '../lib/api';
 import { normalizeTags, uuidv7 } from '../lib/canonical';
+import {
+  encryptMediaBytes,
+  encryptTreePayload,
+  sha256HexBytes
+} from '../lib/crypto-e2e';
 import { signCanonicalData, type LocalIdentity } from '../lib/identity';
+import { getListMeta } from '../lib/list-meta';
 import { processPhotoFile, type ProcessedPhoto } from '../lib/media';
-import type { SpeciesSuggestion, TreePhoto, TreeRecord } from '../lib/types';
+import type { SpeciesSuggestion, TreeListInfo, TreePhoto, TreeRecord } from '../lib/types';
 
 interface AddTreeSheetProps {
   identity: LocalIdentity;
   coords: { lat: number; lng: number };
   gpsAccuracyM: number | null;
-  listId: string;
+  activeList: TreeListInfo | null;
+  activeListKey: Uint8Array | null;
   editingTree: TreeRecord | null;
   onSnapCoords: (lat: number, lng: number) => void;
   onSuccess: (treeId: string, action: 'created' | 'updated') => void;
@@ -25,12 +33,19 @@ export function AddTreeSheet({
   identity,
   coords,
   gpsAccuracyM,
-  listId,
+  activeList,
+  activeListKey,
   editingTree,
   onSnapCoords,
   onSuccess,
   onClose
 }: AddTreeSheetProps) {
+  const listId = editingTree ? editingTree.list_id : activeList?.list_id || 'public';
+  const targetVisibility = editingTree
+    ? editingTree.visibility
+    : ((activeList?.visibility || 'public') as TreeRecord['visibility']);
+  const isPrivateList = targetVisibility === 'private_e2e';
+  const listMeta = getListMeta(targetVisibility);
   const [name, setName] = useState(editingTree?.name || '');
   const [speciesCommon, setSpeciesCommon] = useState(editingTree?.species_common || '');
   const [speciesSci, setSpeciesSci] = useState(editingTree?.species_scientific || '');
@@ -118,17 +133,37 @@ export function AddTreeSheet({
       const uploadedPhotos: TreePhoto[] = [...existingPhotos];
 
       if (newPhotos.length > 0) {
-        setBusyStatus(`Uploading ${newPhotos.length} compressed photo(s)…`);
-        for (const p of newPhotos) {
-          await uploadMediaBlob(p.displayBytes, p.mime, p.displaySha256);
-          await uploadMediaBlob(p.thumbBytes, p.mime, p.thumbSha256);
-          uploadedPhotos.push({
-            sha256: p.displaySha256,
-            thumb_sha256: p.thumbSha256,
-            w: p.w,
-            h: p.h,
-            mime: p.mime
-          });
+        if (isPrivateList) {
+          if (!activeListKey) throw new Error('Private list encryption key is unavailable.');
+          setBusyStatus(`Encrypting & uploading ${newPhotos.length} private photo(s)…`);
+          for (const p of newPhotos) {
+            const encDisplay = await encryptMediaBytes(p.displayBytes, activeListKey);
+            const encThumb = await encryptMediaBytes(p.thumbBytes, activeListKey);
+            const encDisplaySha = await sha256HexBytes(encDisplay);
+            const encThumbSha = await sha256HexBytes(encThumb);
+            await uploadEncryptedMediaBlob(encDisplay, encDisplaySha);
+            await uploadEncryptedMediaBlob(encThumb, encThumbSha);
+            uploadedPhotos.push({
+              sha256: encDisplaySha,
+              thumb_sha256: encThumbSha,
+              w: p.w,
+              h: p.h,
+              mime: p.mime
+            });
+          }
+        } else {
+          setBusyStatus(`Uploading ${newPhotos.length} compressed photo(s)…`);
+          for (const p of newPhotos) {
+            await uploadMediaBlob(p.displayBytes, p.mime, p.displaySha256);
+            await uploadMediaBlob(p.thumbBytes, p.mime, p.thumbSha256);
+            uploadedPhotos.push({
+              sha256: p.displaySha256,
+              thumb_sha256: p.thumbSha256,
+              w: p.w,
+              h: p.h,
+              mime: p.mime
+            });
+          }
         }
       }
 
@@ -147,27 +182,40 @@ export function AddTreeSheet({
       const rev = editingTree ? editingTree.rev + 1 : 1;
       const prevSig = editingTree ? editingTree.tip_sig : null;
 
+      const plaintextPayload = {
+        lat: Number(coords.lat.toFixed(6)),
+        lng: Number(coords.lng.toFixed(6)),
+        gps_accuracy_m: gpsAccuracyM != null ? Number(gpsAccuracyM.toFixed(1)) : null,
+        name: name.trim() || null,
+        species_common: speciesCommon.trim() || null,
+        species_scientific: speciesSci.trim() || null,
+        description: description.trim() || null,
+        attrs,
+        photos: uploadedPhotos,
+        tags: normalizeTags(tagsRaw)
+      };
+
+      let wirePayload: unknown = plaintextPayload;
+      if (isPrivateList) {
+        if (!activeListKey) throw new Error('Private list encryption key is unavailable.');
+        setBusyStatus('Encrypting tree location & notes on device…');
+        wirePayload = await encryptTreePayload(
+          plaintextPayload,
+          activeListKey,
+          activeList?.key_epoch || 1
+        );
+      }
+
       const data = {
         v: 1,
         tree_id: treeId,
         rev,
         prev_sig: prevSig,
-        list_id: editingTree ? editingTree.list_id : listId,
+        list_id: listId,
         author_pubkey: identity.publicKey,
         ts: Date.now(),
-        visibility: editingTree ? editingTree.visibility : 'public',
-        payload: {
-          lat: Number(coords.lat.toFixed(6)),
-          lng: Number(coords.lng.toFixed(6)),
-          gps_accuracy_m: gpsAccuracyM != null ? Number(gpsAccuracyM.toFixed(1)) : null,
-          name: name.trim() || null,
-          species_common: speciesCommon.trim() || null,
-          species_scientific: speciesSci.trim() || null,
-          description: description.trim() || null,
-          attrs,
-          photos: uploadedPhotos,
-          tags: normalizeTags(tagsRaw)
-        }
+        visibility: targetVisibility,
+        payload: wirePayload
       };
 
       setBusyStatus('Signing & broadcasting to Saito…');
@@ -178,7 +226,7 @@ export function AddTreeSheet({
         data,
         opt: { client: 'web-v1' },
         sig,
-        access_hash: null
+        access_hash: activeList?.access_hash || null
       };
 
       await submitSignedEnvelope(envelope);
@@ -206,6 +254,16 @@ export function AddTreeSheet({
       </div>
 
       <form id="add-tree-form" class="sheet-body" onSubmit={handleSubmit}>
+        <div
+          class="status-banner"
+          style={`background:${listMeta.badgeBg}; color:${listMeta.badgeColor}; border:1px solid ${listMeta.pinColor}33`}
+        >
+          <strong>
+            {listMeta.icon} {editingTree ? 'Saving to' : 'Adding to'} {activeList?.name || 'Public Map'} (
+            {listMeta.shortBadge})
+          </strong>
+          <div style="font-size:12px; font-weight:400; margin-top:2px">{listMeta.postingNotice}</div>
+        </div>
         {error && <div class="error-banner">{error}</div>}
         {busyStatus && <div class="status-banner">{busyStatus}</div>}
 

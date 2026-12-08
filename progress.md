@@ -12,8 +12,8 @@ Living handoff document capturing completed milestones, verified `SaitoTech/sait
 | **Phase 1A (Backend)** | On-chain schema, Blake3+secp256k1 crypto, SQLite WAL+R\*Tree+FTS5, ALTCHA PoW, media store, SSE, headless Saito L1 relay + E2E tests | **Done** |
 | **Phase 1B (Frontend)** | Standalone `web/` SPA (Preact + Vite + TypeScript + plain CSS + MapLibre GL JS + OpenFreeMap + silent key + GPS/HEIC/EXIF-strip pipeline + search/sort/filter) | **Done** |
 | **Phase 2 (Identity & Admin)** | Crowdsourced species autocomplete, live Bound-UTXO NFT tracking, Pattern 1 Editable Username NFTs (`entmoot-handle`), WebAuthn PRF Passkey backup, Modtools + pubkey-signed `/admin` panel | **Done** |
-| **Phase 3 (Permissioned Lists)** | Tier 2 Private E2E (AES-256-GCM + ECDH + key-epoch revocation), Tier 4 Curated/Guild lists, Tier 3 Split NFT (`entmoot-list`) + RustScript (`CHECKOWNNFTWHERE`) with plain-English privacy UX | **Next** |
-| **Phase 4 (VPS Deploy)** | CI-only build, strip unused `saito/node/mods/*` & `rust/`, Nginx/Caddy + TLS, systemd memory caps, Cloudflare R2 media/backup sync, PMTiles escape hatch | Pending |
+| **Phase 3 (Permissioned Lists)** | Tier 2 Private E2E (AES-256-GCM + ECDH + key-epoch revocation + encrypted photos), Tier 4 Curated Public, Tier 3 Club Pass-Gated Split NFT (`entmoot-list`) + RustScript (`CHECKOWNNFTWHERE`), plain-English List UI | **Done** |
+| **Phase 4 (VPS Deploy)** | CI-only build, strip unused `saito/node/mods/*` & `rust/`, Caddy/Nginx + HTTPS, systemd memory caps, automated SQLite/media backups, optional PMTiles escape hatch | **Next** |
 
 ---
 
@@ -74,21 +74,23 @@ Keep these verified facts in mind when modifying backend/NFT/crypto code:
   - Show an unmistakable active-list badge in both the map header and the **Add Tree** form header (`🔒 Adding to Private list: "..." — encrypted on device`) so users never accidentally publish a private tree to the Public Map.
   - Distinct map pin colors per list visibility (emerald = public, violet = private E2E, amber = pass-gated) when overlaying lists.
 
+- **Git workflow:** Commit frequently at every cohesive milestone with meaningful, descriptive commit messages.
+
 ---
 
 ## Verified Test Suites
 
-- **Unit tests (`node --test mod/entmoot/test/*.test.js`):** 17/17 passing (~205 ms) — schema canonicalization & validation, Blake3+secp256k1 signing, R\*Tree bbox, FTS5 search, sorting, crowdsourced species autocomplete, Bound-UTXO 3-slip NFT parsing, transferable Username NFT ownership (`slip2` transfer moves edit rights), admin pubkey challenge-response + loopback guard, revision chains, soft-delete audit log, Modtools, Tier 2 isolation, ALTCHA PoW, media store.
+- **Unit tests (`node --test mod/entmoot/test/*.test.js`):** 21/21 passing (~198 ms) — schema canonicalization & validation, Blake3+secp256k1 signing, R\*Tree bbox, FTS5 search, sorting, crowdsourced species autocomplete, Bound-UTXO 3-slip NFT parsing, transferable Username NFT ownership (`slip2` transfer moves edit rights), admin pubkey challenge-response + loopback guard, Tier 2 private membership isolation, Tier 4 curated allowlist, Tier 3 RustScript `CHECKOWNNFTWHERE` + Split NFT gating, opaque encrypted media, revision chains, soft-delete audit log, Modtools, ALTCHA PoW.
 - **Boot smoke test (`./scripts/verify-boot.sh`):** Passes.
-- **Live E2E test (`node scripts/verify-e2e.cjs`):** 8/8 stages passing against a real single-module headless Saito node (`278 MB` dev `ts-node` RSS): boot, media upload/fetch, ALTCHA PoW + replay block, Saito L1 `tree_upsert`, R\*Tree GeoJSON + FTS5 + crowdsourced species autocomplete, Username NFT claim + zero-fee rename (`@treebeard -> @fangorn`), admin pubkey challenge-response + overview + Modtools hide/restore + signed Modtools export, `409` unauthorized edit + `rev=2` SSE delivery, and `rev=3` soft-delete audit trail.
-- **Frontend build (`npm --prefix web run build`):** `tsc --noEmit` + Vite production build pass with 0 errors in ~1s (`index.js` = `55.68 KB` gz including species autocomplete, Username NFT UI, Passkey PRF, and `/admin`; `index.css` = `12.71 KB` gz; `maplibre` chunk = `283.72 KB` gz).
-- **Live browser verification (`http://localhost:5173` on 1280x800 desktop & 390x844 mobile):** Passed all 6 Phase 1 checks with 0 console errors and zero mobile horizontal overflow.
+- **Live E2E test (`node scripts/verify-e2e.cjs`):** 9/9 stages passing against a real single-module headless Saito node (`278 MB` dev `ts-node` RSS): boot, media upload/fetch, ALTCHA PoW + replay block, Saito L1 `tree_upsert`, R\*Tree GeoJSON + FTS5 + species autocomplete, Username NFT claim + zero-fee rename (`@treebeard -> @fangorn`), admin pubkey auth + overview + Modtools hide/restore + signed mod list, Phase 3 Club Split NFT pass gating (`403`/`200`) + encrypted media store, `409` unauthorized edit + `rev=2` SSE delivery, and `rev=3` soft-delete audit trail.
+- **Client E2E crypto verification:** Verified browser `secp256k1` ECDH X-coordinate + AES-256-GCM list key wrap/unwrap round-trip.
+- **Frontend build (`npm --prefix web run build`):** `tsc --noEmit` + Vite production build pass with 0 errors in ~1s (`index.js` = `61.08 KB` gz including all Phase 1–3 UI & crypto; `index.css` = `12.71 KB` gz; `maplibre` chunk = `283.72 KB` gz).
 
 ---
 
-## Immediate Next Steps (Phase 3 — Permissioned Lists: Tiers 2, 3, 4)
+## Immediate Next Steps (Phase 4 — \$5 VPS Deployment & Hardening)
 
-1. **Tier 2 Private (Encrypted) Lists:** Client-side AES-256-GCM + ECDH (`secp256k1` shared secret) key wrapping + key-epoch revocation + in-memory spatial/text filtering after decryption.
-2. **Tier 4 Curated Public Lists:** On-chain `list_upsert` manifest with allowlist write-policy enforcement + public read-only map layer.
-3. **Tier 3 Club / Pass-Gated Lists:** Bound-UTXO Split NFT (`entmoot-list`) minting + RustScript (`CHECKOWNNFTWHERE` + `CHECKFIELD` on `nft_id`) evaluation via `app.core.scripting.evaluateWithTransaction`.
-4. **Plain-English List UX:** Clear badges (`Public Map`, `Private · Encrypted`, `Club · Pass-Gated`, `Curated Public`), unmistakable active-list banners in both map & Add Tree form, color-coded pins, and 1-tap invite/member management.
+1. **Deployment bundle & strip script (`scripts/build-vps-bundle.sh`):** Pre-build `web/dist/` locally or in CI, copy only `saito/node/` core + `mod/entmoot/` (strip all ~95 unused `mods/*` folders and `saito/rust/` source) so the VPS never runs webpack or heavy builds.
+2. **Reverse proxy & HTTPS (`deploy/Caddyfile` & `deploy/nginx.conf`):** Serve static `web/dist/`, serve public photo blobs directly from disk with `immutable` headers, reverse-proxy `/api/entmoot/*` (with SSE `X-Accel-Buffering: no`) to `127.0.0.1:12101`, and automatic Let's Encrypt TLS (required for mobile GPS!).
+3. **systemd service & backup scripts (`deploy/entmoot.service`, `deploy/backup.sh`):** `NODE_OPTIONS="--max-old-space-size=1024"`, `MemoryMax`, `Restart=on-failure`, `ENTMOOT_ADMIN_PUBKEYS` / `ENTMOOT_ADMIN_LOCALHOST_ONLY`, and safe online SQLite `.backup` cron script.
+4. **GitHub Actions CI workflow (`.github/workflows/ci.yml`):** Automated unit tests + frontend typecheck/build on every push.

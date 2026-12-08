@@ -1,16 +1,28 @@
 import { useState } from 'preact/hooks';
+import { getListMeta } from '../lib/list-meta';
 import type { QueryFilters, SortMode, TreeListInfo } from '../lib/types';
 
 interface SearchBarProps {
   filters: QueryFilters;
   lists: TreeListInfo[];
+  activeList: TreeListInfo | null;
   myPubkey: string;
   onChange: (next: QueryFilters) => void;
+  onOpenLists: () => void;
   onOpenIdentity: () => void;
 }
 
-export function SearchBar({ filters, lists, myPubkey, onChange, onOpenIdentity }: SearchBarProps) {
+export function SearchBar({
+  filters,
+  lists,
+  activeList,
+  myPubkey,
+  onChange,
+  onOpenLists,
+  onOpenIdentity
+}: SearchBarProps) {
   const [trayOpen, setTrayOpen] = useState(false);
+  const activeMeta = getListMeta(activeList?.visibility);
 
   const activeFilterCount =
     (filters.list !== 'public' ? 1 : 0) +
@@ -58,6 +70,15 @@ export function SearchBar({ filters, lists, myPubkey, onChange, onOpenIdentity }
         <button
           class="icon-btn"
           type="button"
+          aria-label="Tree lists"
+          title="Switch or create tree lists"
+          onClick={onOpenLists}
+        >
+          {activeMeta.icon}
+        </button>
+        <button
+          class="icon-btn"
+          type="button"
           aria-label="Device identity and backup"
           title="Your device key & backup"
           onClick={onOpenIdentity}
@@ -65,6 +86,20 @@ export function SearchBar({ filters, lists, myPubkey, onChange, onOpenIdentity }
           🔑
         </button>
       </div>
+
+      {activeList && activeList.list_id !== 'public' && (
+        <button
+          type="button"
+          class="chip-btn"
+          style={`align-self:flex-start; background:${activeMeta.badgeBg}; color:${activeMeta.badgeColor}; border-color:${activeMeta.pinColor}; box-shadow:var(--shadow-sm)`}
+          onClick={onOpenLists}
+        >
+          <strong>
+            {activeMeta.icon} {activeList.name}
+          </strong>
+          <span style="opacity:0.8">· {activeMeta.shortBadge}</span>
+        </button>
+      )}
 
       {trayOpen && (
         <div class="filter-tray">

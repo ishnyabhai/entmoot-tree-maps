@@ -40,12 +40,14 @@ function buildQueryParams(filters: Partial<QueryFilters>, extra?: Record<string,
 
 export function fetchTreesGeoJson(
   bbox: [number, number, number, number],
-  filters: Partial<QueryFilters>
+  filters: Partial<QueryFilters>,
+  viewerPubkey?: string
 ): Promise<TreeGeoJsonCollection> {
   const qs = buildQueryParams(filters, {
     bbox: bbox.map((n) => n.toFixed(6)).join(','),
     format: 'geojson',
-    limit: 500
+    limit: 500,
+    viewer: viewerPubkey
   });
   return apiJson<TreeGeoJsonCollection>(`${API_BASE}/trees?${qs}`);
 }
@@ -53,9 +55,10 @@ export function fetchTreesGeoJson(
 export function fetchTreesDirectory(
   filters: Partial<QueryFilters>,
   limit = 100,
-  offset = 0
+  offset = 0,
+  viewerPubkey?: string
 ): Promise<{ ok: true; total: number; limit: number; offset: number; items: TreeRecord[] }> {
-  const qs = buildQueryParams(filters, { format: 'json', limit, offset });
+  const qs = buildQueryParams(filters, { format: 'json', limit, offset, viewer: viewerPubkey });
   return apiJson(`${API_BASE}/trees?${qs}`);
 }
 
@@ -63,8 +66,49 @@ export function fetchTreeDetail(treeId: string): Promise<{ ok: true; tree: TreeR
   return apiJson(`${API_BASE}/trees/${encodeURIComponent(treeId)}`);
 }
 
-export function fetchLists(): Promise<{ ok: true; lists: TreeListInfo[] }> {
-  return apiJson(`${API_BASE}/lists`);
+export function fetchLists(viewerPubkey?: string): Promise<{ ok: true; lists: TreeListInfo[] }> {
+  const qs = viewerPubkey ? `?viewer=${encodeURIComponent(viewerPubkey)}` : '';
+  return apiJson(`${API_BASE}/lists${qs}`);
+}
+
+export async function mintListPass(
+  mint: { list_id: string; name: string; owner_pubkey: string; quantity: number; ts: number },
+  sig: string
+): Promise<{
+  ok: true;
+  nft_id: string;
+  creator: string;
+  access_script: Record<string, unknown>;
+  access_hash: string;
+  utxo_backed: boolean;
+}> {
+  const challenge = await apiJson<PowChallenge>(`${API_BASE}/challenge?scope=username`);
+  const pow = await solvePowChallenge(challenge);
+  return apiJson(`${API_BASE}/lists/mint-pass`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mint, sig, pow })
+  });
+}
+
+export async function uploadEncryptedMediaBlob(
+  bytes: Uint8Array,
+  sha256: string
+): Promise<{ ok: true; sha256: string; url: string }> {
+  return apiJson(`${API_BASE}/media/encrypted`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'X-Content-Sha256': sha256
+    },
+    body: bytes as BodyInit
+  });
+}
+
+export async function fetchEncryptedMediaBytes(sha256: string): Promise<Uint8Array> {
+  const res = await fetch(`${API_BASE}/media/encrypted/${encodeURIComponent(sha256)}`);
+  if (!res.ok) throw new Error('Could not fetch encrypted photo');
+  return new Uint8Array(await res.arrayBuffer());
 }
 
 export function fetchSpeciesSuggestions(

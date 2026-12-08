@@ -35,8 +35,8 @@ entmoot-tree-maps/
 │   └── test/                 # Node built-in unit test suites
 ├── web/                      # Mobile-first standalone SPA (Preact + Vite + MapLibre GL JS)
 │   └── src/
-│       ├── components/       # TreeMap, SearchBar, DirectorySheet, AddTreeSheet, TreeDetailSheet, IdentityModal, AdminModal
-│       ├── lib/              # Silent key, Passkey PRF, Blake3+secp256k1 signing, PoW, photo/EXIF pipeline, API
+│       ├── components/       # TreeMap, SearchBar, DirectorySheet, AddTreeSheet, TreeDetailSheet, IdentityModal, ListsModal, AdminModal
+│       ├── lib/              # Silent key, Passkey PRF, AES-GCM/ECDH E2E, Blake3+secp256k1, PoW, photo/EXIF, list-meta, API
 │       └── styles/app.css    # Mobile-first safe-area & bottom-sheet CSS (adapts to desktop sidebars)
 ├── config/
 │   ├── modules.config.js     # Tracked single-module headless config (lite: [])
@@ -106,7 +106,9 @@ Health check: `curl http://127.0.0.1:12101/api/entmoot/health`
 | `GET /trees` | Query trees by `bbox` (R\*Tree GeoJSON), `q` (FTS5 search across name/species/tags/author), `list`, `author`, `species`, `tag`, `sort` (`author`, `name`, `species`, `newest`, `oldest`), `order`, `limit`, `offset`. |
 | `GET /trees/:id` | Single tree detail plus full append-only signed revision history. |
 | `GET /species` | Crowdsourced species autocomplete (`?q=...`) ranked by mapped tree count. |
-| `GET /lists` | Public, curated, and NFT-gated list directory with tree counts. |
+| `GET /lists` | Public, curated, Club pass-gated, and viewer's invited Private (Encrypted) lists. |
+| `POST /lists/mint-pass` | Mints a transferable Bound-UTXO Split NFT (`entmoot-list`) + RustScript `CHECKOWNNFTWHERE` gate. |
+| `POST /media/encrypted` & `GET /media/encrypted/:sha256` | Opaque AES-256-GCM encrypted photo blobs for Tier 2 Private (Encrypted) lists. |
 | `GET /profile/:key` | Profile + Username NFT lookup by 44-char pubkey or `@handle`. |
 | `GET /username/check` | Live handle format & availability check. |
 | `POST /username/claim` | Sponsors a Pattern 1 `entmoot-handle` Bound-UTXO NFT mint (or dev fallback) behind PoW. |

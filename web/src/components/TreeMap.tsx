@@ -158,7 +158,7 @@ export function TreeMap({ geojson, onViewportChange, onSelectTree, mapRef }: Tre
         }
       });
 
-      // Individual tree markers
+      // Individual tree markers color-coded by list visibility (emerald=public, violet=private, amber=club, teal=curated)
       map.addLayer({
         id: 'tree-points',
         type: 'circle',
@@ -166,7 +166,17 @@ export function TreeMap({ geojson, onViewportChange, onSelectTree, mapRef }: Tre
         filter: ['!', ['has', 'point_count']],
         paint: {
           'circle-radius': 9,
-          'circle-color': '#2d6a4f',
+          'circle-color': [
+            'match',
+            ['get', 'visibility'],
+            'private_e2e',
+            '#6d28d9',
+            'nft_gated',
+            '#b45309',
+            'curated',
+            '#0f766e',
+            '#2d6a4f'
+          ],
           'circle-stroke-width': 2.5,
           'circle-stroke-color': '#ffffff'
         }

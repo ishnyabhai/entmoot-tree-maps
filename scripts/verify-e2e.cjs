@@ -354,6 +354,74 @@ async function main() {
     });
     console.log('4c) Admin pubkey auth, overview, Modtools hide/restore & signed mod list OK');
 
+    // 4d. Phase 3: Tier 3 Club pass mint + 403 non-holder check, plus Tier 2 encrypted media & list
+    const clubListId = '0194f1c2-3333-7000-8000-000000000333';
+    const mintObj = {
+      list_id: clubListId,
+      name: 'Coastal Guild',
+      owner_pubkey: alice.publicKey,
+      quantity: 25,
+      ts: Date.now()
+    };
+    const mintRes = await fetchJson(`${BASE_URL}/lists/mint-pass`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mint: mintObj,
+        sig: signData(mintObj, alice.privateKey),
+        pow: await solveFreshPow()
+      })
+    });
+    assert.equal(mintRes.status, 201, JSON.stringify(mintRes.json));
+    assert.equal(mintRes.json.nft_id.length, 66);
+    assert.equal(mintRes.json.access_hash.length, 64);
+
+    const clubListData = {
+      v: 1,
+      list_id: clubListId,
+      rev: 1,
+      prev_sig: null,
+      owner_pubkey: alice.publicKey,
+      ts: Date.now(),
+      visibility: 'nft_gated',
+      name: 'Coastal Guild',
+      description: 'Members only',
+      write_policy: { mode: 'nft_holders', writers: [] },
+      nft_gate: { type: 'entmoot-list', creator: mintRes.json.creator, nft_id: mintRes.json.nft_id }
+    };
+    const clubPost = await fetchJson(`${BASE_URL}/tx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envelope: {
+          module: 'Entmoot',
+          request: 'list_upsert',
+          data: clubListData,
+          sig: signData(clubListData, alice.privateKey),
+          access_hash: mintRes.json.access_hash
+        },
+        pow: await solveFreshPow()
+      })
+    });
+    assert.equal(clubPost.status, 201);
+    // Bob (no pass) gets 403; Alice (owner/holder) gets 200
+    assert.equal((await fetchJson(`${BASE_URL}/trees?list=${clubListId}&viewer=${bob.publicKey}`)).status, 403);
+    assert.equal((await fetchJson(`${BASE_URL}/trees?list=${clubListId}&viewer=${alice.publicKey}`)).status, 200);
+
+    // Tier 2 encrypted photo upload & fetch
+    const encBlob = Buffer.from('0123456789abcdef0123456789abcdef_e2e_encrypted_photo');
+    const encSha = sha256Hex(encBlob);
+    const encUp = await fetchJson(`${BASE_URL}/media/encrypted`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-Content-Sha256': encSha },
+      body: encBlob
+    });
+    assert.equal(encUp.status, 201);
+    const encDown = await fetch(`${BASE_URL}/media/encrypted/${encSha}`);
+    assert.equal(encDown.status, 200);
+    assert.equal(Buffer.from(await encDown.arrayBuffer()).equals(encBlob), true);
+    console.log('4d) Phase 3 Club Split NFT pass gating (403/200) & encrypted media OK');
+
     // 5. Open SSE stream, verify unauthorized edit gets 409, then apply Alice rev=2 and check SSE delivery
     const sse = openSseListener();
     await sleep(300);

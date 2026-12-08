@@ -1,11 +1,14 @@
-import { useState } from 'preact/hooks';
-import { mediaUrl, submitSignedEnvelope } from '../lib/api';
+import { useEffect, useState } from 'preact/hooks';
+import { fetchEncryptedMediaBytes, mediaUrl, submitSignedEnvelope } from '../lib/api';
+import { decryptMediaBytes } from '../lib/crypto-e2e';
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
+import { getListMeta } from '../lib/list-meta';
 import type { TreeRecord } from '../lib/types';
 
 interface TreeDetailSheetProps {
   tree: TreeRecord;
   identity: LocalIdentity;
+  listKey: Uint8Array | null;
   onEdit: (tree: TreeRecord) => void;
   onDeleted: (treeId: string) => void;
   onFilterAuthor: (author: string) => void;
@@ -16,6 +19,7 @@ interface TreeDetailSheetProps {
 export function TreeDetailSheet({
   tree,
   identity,
+  listKey,
   onEdit,
   onDeleted,
   onFilterAuthor,
@@ -24,6 +28,37 @@ export function TreeDetailSheet({
 }: TreeDetailSheetProps) {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [decryptedUrls, setDecryptedUrls] = useState<Record<string, string>>({});
+
+  const listMeta = getListMeta(tree.visibility);
+  const photos = tree.payload?.photos || [];
+
+  useEffect(() => {
+    if (tree.visibility !== 'private_e2e' || !listKey || photos.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    const urls: string[] = [];
+    (async () => {
+      const next: Record<string, string> = {};
+      for (const p of photos) {
+        try {
+          const enc = await fetchEncryptedMediaBytes(p.sha256);
+          const plain = await decryptMediaBytes(enc, listKey);
+          const url = URL.createObjectURL(new Blob([plain as BlobPart], { type: p.mime }));
+          urls.push(url);
+          next[p.sha256] = url;
+        } catch {
+          // ignore unreadable photo
+        }
+      }
+      if (!cancelled) setDecryptedUrls(next);
+    })();
+    return () => {
+      cancelled = true;
+      for (const u of urls) URL.revokeObjectURL(u);
+    };
+  }, [tree.tree_id, tree.visibility, listKey]);
 
   const isOwner = tree.original_author === identity.publicKey;
   const displayTitle =
@@ -32,7 +67,6 @@ export function TreeDetailSheet({
     ? `@${tree.author_handle}`
     : shortKey(tree.original_author);
   const attrs = tree.payload?.attrs || {};
-  const photos = tree.payload?.photos || [];
   const tags = tree.payload?.tags || [];
 
   const handleDelete = async () => {
@@ -82,13 +116,25 @@ export function TreeDetailSheet({
       </div>
 
       <div class="sheet-body">
+        {tree.visibility !== 'public' && (
+          <span
+            class="tag-pill"
+            style={`align-self:flex-start; background:${listMeta.badgeBg}; color:${listMeta.badgeColor}`}
+          >
+            {listMeta.icon} {listMeta.shortBadge}
+          </span>
+        )}
         {error && <div class="error-banner">{error}</div>}
 
         {photos.length > 0 && (
           <div class="photo-strip">
-            {photos.map((p) => (
-              <img key={p.sha256} src={mediaUrl(p.sha256)} alt={displayTitle} loading="lazy" />
-            ))}
+            {photos.map((p) => {
+              const src =
+                tree.visibility === 'private_e2e' ? decryptedUrls[p.sha256] : mediaUrl(p.sha256);
+              return src ? (
+                <img key={p.sha256} src={src} alt={displayTitle} loading="lazy" />
+              ) : null;
+            })}
           </div>
         )}
 
