@@ -1,0 +1,336 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * End-to-end live sanity test against a real single-module headless Saito node.
+ * Verifies:
+ *   1. Headless boot (Entmoot-only, low RSS)
+ *   2. Media upload (magic bytes + SHA-256 verification) & immutable streaming
+ *   3. ALTCHA PoW challenge/solve + replay rejection
+ *   4. Signed canonical tree_upsert -> Saito L1 broadcast -> R*Tree bbox GeoJSON & FTS5 search
+ *   5. Live SSE push delivery on edit (rev 2)
+ *   6. Unauthorized edit rejection (409)
+ *   7. Signed soft-delete (rev 3) removing from map/search while keeping 3-rev audit trail
+ */
+
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+
+const { generateKeypair, signData, sha256Hex } = require('../mod/entmoot/lib/crypto');
+const PowGate = require('../mod/entmoot/lib/pow');
+
+const ROOT_DIR = path.resolve(__dirname, '..');
+const SAITO_NODE_DIR = path.join(ROOT_DIR, 'saito', 'node');
+const BASE_URL = 'http://127.0.0.1:12101/api/entmoot';
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function fetchJson(url, options = {}) {
+  const res = await fetch(url, options);
+  const text = await res.text();
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error(`Non-JSON response (${res.status}) from ${url}: ${text.slice(0, 200)}`);
+  }
+  return { status: res.status, headers: res.headers, json };
+}
+
+async function solveFreshPow() {
+  const { status, json } = await fetchJson(`${BASE_URL}/challenge`);
+  assert.equal(status, 200);
+  return PowGate.solveChallenge(json);
+}
+
+function openSseListener() {
+  const events = [];
+  const req = http.get(`${BASE_URL}/events?list=public`, (res) => {
+    let buf = '';
+    res.setEncoding('utf8');
+    res.on('data', (chunk) => {
+      buf += chunk;
+      const frames = buf.split('\n\n');
+      buf = frames.pop() || '';
+      for (const frame of frames) {
+        const lines = frame.split('\n');
+        let ev = null;
+        let data = null;
+        for (const line of lines) {
+          if (line.startsWith('event: ')) ev = line.slice(7).trim();
+          if (line.startsWith('data: ')) data = line.slice(6).trim();
+        }
+        if (ev && data) {
+          events.push({ event: ev, data: JSON.parse(data) });
+        }
+      }
+    });
+  });
+  req.on('error', () => {});
+  return {
+    events,
+    close: () => req.destroy()
+  };
+}
+
+async function main() {
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'entmoot-e2e-'));
+  let logBuf = '';
+
+  const server = spawn(
+    'npx',
+    ['ts-node', '-T', '--files', '--project', 'config/build/tsconfig.json', './scripts/start.ts'],
+    {
+      cwd: SAITO_NODE_DIR,
+      env: {
+        ...process.env,
+        NODE_OPTIONS: '--max-old-space-size=512',
+        ENTMOOT_DATA_DIR: tmpDataDir,
+        ENTMOOT_POW_DIFFICULTY: '2000'
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    }
+  );
+
+  server.stdout.on('data', (d) => {
+    logBuf += d.toString();
+  });
+  server.stderr.on('data', (d) => {
+    logBuf += d.toString();
+  });
+
+  const cleanup = () => {
+    if (!server.killed) {
+      server.kill('SIGTERM');
+    }
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  };
+
+  try {
+    // 1. Wait for headless health check
+    let health = null;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const res = await fetchJson(`${BASE_URL}/health`);
+        if (res.status === 200 && res.json.ok) {
+          health = res.json;
+          break;
+        }
+      } catch {
+        // still booting
+      }
+      await sleep(500);
+    }
+    assert.ok(health, `Server failed to boot. Log:\n${logBuf.slice(-1500)}`);
+    console.log(`1) Boot OK: node=${health.nodePublicKey} rss=${health.rssMb}MB`);
+
+    // 2. Upload compressed WebP photo & verify SHA-256 + immutable retrieval
+    const photoBytes = Buffer.concat([
+      Buffer.from('RIFF\x14\x00\x00\x00WEBP'),
+      Buffer.from('VP8 entmoot-test-photo')
+    ]);
+    const photoSha = sha256Hex(photoBytes);
+    const uploadRes = await fetchJson(`${BASE_URL}/media`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'image/webp',
+        'X-Content-Sha256': photoSha
+      },
+      body: photoBytes
+    });
+    assert.equal(uploadRes.status, 201);
+    assert.equal(uploadRes.json.sha256, photoSha);
+
+    const getMedia = await fetch(`${BASE_URL}/media/${photoSha}`);
+    assert.equal(getMedia.status, 200);
+    assert.match(getMedia.headers.get('cache-control') || '', /immutable/);
+    const fetchedBuf = Buffer.from(await getMedia.arrayBuffer());
+    assert.equal(fetchedBuf.equals(photoBytes), true);
+    console.log(`2) Media OK: sha256=${photoSha.slice(0, 16)}... (${photoBytes.length} bytes)`);
+
+    // 3. Submit signed tree_upsert (rev 1) with ALTCHA PoW
+    const alice = generateKeypair();
+    const bob = generateKeypair();
+    const treeId = '0194f1c2-e2e0-7000-8000-000000000001';
+
+    const rev1Data = {
+      v: 1,
+      tree_id: treeId,
+      rev: 1,
+      prev_sig: null,
+      list_id: 'public',
+      author_pubkey: alice.publicKey,
+      ts: Date.now(),
+      visibility: 'public',
+      payload: {
+        lat: 37.76942,
+        lng: -122.48621,
+        gps_accuracy_m: 4.5,
+        name: 'Golden Gate Grandmother Oak',
+        species_common: 'Coast Live Oak',
+        species_scientific: 'Quercus agrifolia',
+        description: 'Sprawling old oak by the west trailhead.',
+        attrs: { dbh_cm: 145, health: 'good' },
+        photos: [
+          {
+            sha256: photoSha,
+            thumb_sha256: photoSha,
+            w: 1280,
+            h: 960,
+            mime: 'image/webp'
+          }
+        ],
+        tags: ['heritage', 'shade']
+      }
+    };
+    const rev1Envelope = {
+      module: 'Entmoot',
+      request: 'tree_upsert',
+      data: rev1Data,
+      opt: { client: 'e2e-v1' },
+      sig: signData(rev1Data, alice.privateKey),
+      access_hash: null
+    };
+
+    const pow1 = await solveFreshPow();
+    const post1 = await fetchJson(`${BASE_URL}/tx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ envelope: rev1Envelope, pow: pow1 })
+    });
+    assert.equal(post1.status, 201, JSON.stringify(post1.json));
+    assert.equal(post1.json.status, 'created');
+    assert.ok(post1.json.tx_sig, 'expected real Saito L1 tx_sig');
+
+    // Replay same PoW must be rejected with 400
+    const replay = await fetchJson(`${BASE_URL}/tx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ envelope: rev1Envelope, pow: pow1 })
+    });
+    assert.equal(replay.status, 400);
+    console.log(`3) L1 tree_upsert rev=1 OK: tx_sig=${post1.json.tx_sig.slice(0, 16)}... (PoW replay blocked)`);
+
+    // 4. Verify R*Tree GeoJSON bbox + FTS5 search + sorting
+    const bboxRes = await fetchJson(`${BASE_URL}/trees?bbox=-122.52,37.75,-122.45,37.79`);
+    assert.equal(bboxRes.status, 200);
+    assert.equal(bboxRes.json.type, 'FeatureCollection');
+    assert.equal(bboxRes.json.features.length, 1);
+    assert.equal(bboxRes.json.features[0].properties.name, 'Golden Gate Grandmother Oak');
+
+    const ftsRes = await fetchJson(`${BASE_URL}/trees?q=querc&sort=name&order=asc`);
+    assert.equal(ftsRes.status, 200);
+    assert.equal(ftsRes.json.total, 1);
+    console.log('4) R*Tree GeoJSON bbox & FTS5 search OK');
+
+    // 5. Open SSE stream, verify unauthorized edit gets 409, then apply Alice rev=2 and check SSE delivery
+    const sse = openSseListener();
+    await sleep(300);
+
+    const bobBadEditData = {
+      ...rev1Data,
+      rev: 2,
+      prev_sig: rev1Envelope.sig,
+      author_pubkey: bob.publicKey,
+      ts: Date.now()
+    };
+    const bobRes = await fetchJson(`${BASE_URL}/tx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envelope: {
+          module: 'Entmoot',
+          request: 'tree_upsert',
+          data: bobBadEditData,
+          sig: signData(bobBadEditData, bob.privateKey),
+          access_hash: null
+        },
+        pow: await solveFreshPow()
+      })
+    });
+    assert.equal(bobRes.status, 409);
+
+    const rev2Data = {
+      ...rev1Data,
+      rev: 2,
+      prev_sig: rev1Envelope.sig,
+      ts: Date.now(),
+      payload: {
+        ...rev1Data.payload,
+        name: 'Grandmother Oak (Verified)'
+      }
+    };
+    const rev2Envelope = {
+      module: 'Entmoot',
+      request: 'tree_upsert',
+      data: rev2Data,
+      sig: signData(rev2Data, alice.privateKey),
+      access_hash: null
+    };
+    const post2 = await fetchJson(`${BASE_URL}/tx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ envelope: rev2Envelope, pow: await solveFreshPow() })
+    });
+    assert.equal(post2.status, 201);
+    assert.equal(post2.json.status, 'updated');
+
+    await sleep(250);
+    sse.close();
+    const upsertEvents = sse.events.filter((e) => e.event === 'tree_upsert');
+    assert.equal(upsertEvents.length, 1);
+    assert.equal(upsertEvents[0].data.rev, 2);
+    console.log('5) Unauthorized edit blocked (409), Alice rev=2 applied, SSE event received');
+
+    // 6. Soft delete rev=3 removes from bbox/search while keeping full 3-rev audit log
+    const delData = {
+      v: 1,
+      tree_id: treeId,
+      rev: 3,
+      prev_sig: rev2Envelope.sig,
+      list_id: 'public',
+      author_pubkey: alice.publicKey,
+      ts: Date.now(),
+      reason: 'e2e cleanup'
+    };
+    const post3 = await fetchJson(`${BASE_URL}/tx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        envelope: {
+          module: 'Entmoot',
+          request: 'tree_delete',
+          data: delData,
+          sig: signData(delData, alice.privateKey),
+          access_hash: null
+        },
+        pow: await solveFreshPow()
+      })
+    });
+    assert.equal(post3.status, 201);
+    assert.equal(post3.json.status, 'deleted');
+
+    const afterDelBbox = await fetchJson(`${BASE_URL}/trees?bbox=-122.52,37.75,-122.45,37.79`);
+    assert.equal(afterDelBbox.json.features.length, 0);
+
+    const detail = await fetchJson(`${BASE_URL}/trees/${treeId}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.json.tree.deleted, true);
+    assert.equal(detail.json.tree.revisions.length, 3);
+    console.log('6) Soft-delete rev=3 OK (removed from map, 3-rev audit trail preserved)');
+    console.log('\nALL LIVE E2E SANITY CHECKS PASSED!');
+  } finally {
+    cleanup();
+  }
+}
+
+main().catch((err) => {
+  console.error('E2E FAILED:', err);
+  process.exit(1);
+});

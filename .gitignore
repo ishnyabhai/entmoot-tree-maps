@@ -1,0 +1,28 @@
+# Local Saito monorepo checkout (managed by scripts/setup.sh)
+saito/
+
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+web/dist/
+
+# Local runtime data & databases
+data/
+*.sq3
+*.sq3-wal
+*.sq3-shm
+*.sq3-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS / editor artifacts
+.DS_Store
+*.log

@@ -1,0 +1,386 @@
+import { useEffect, useState } from 'preact/hooks';
+import { mediaUrl, submitSignedEnvelope, uploadMediaBlob } from '../lib/api';
+import { normalizeTags, uuidv7 } from '../lib/canonical';
+import { signCanonicalData, type LocalIdentity } from '../lib/identity';
+import { processPhotoFile, type ProcessedPhoto } from '../lib/media';
+import type { TreePhoto, TreeRecord } from '../lib/types';
+
+interface AddTreeSheetProps {
+  identity: LocalIdentity;
+  coords: { lat: number; lng: number };
+  gpsAccuracyM: number | null;
+  listId: string;
+  editingTree: TreeRecord | null;
+  onSnapCoords: (lat: number, lng: number) => void;
+  onSuccess: (treeId: string, action: 'created' | 'updated') => void;
+  onClose: () => void;
+}
+
+export function AddTreeSheet({
+  identity,
+  coords,
+  gpsAccuracyM,
+  listId,
+  editingTree,
+  onSnapCoords,
+  onSuccess,
+  onClose
+}: AddTreeSheetProps) {
+  const [name, setName] = useState(editingTree?.name || '');
+  const [speciesCommon, setSpeciesCommon] = useState(editingTree?.species_common || '');
+  const [speciesSci, setSpeciesSci] = useState(editingTree?.species_scientific || '');
+  const [description, setDescription] = useState(editingTree?.description || '');
+  const [tagsRaw, setTagsRaw] = useState((editingTree?.payload?.tags || []).join(', '));
+  const [dbhCm, setDbhCm] = useState(
+    editingTree?.payload?.attrs?.dbh_cm != null ? String(editingTree.payload.attrs.dbh_cm) : ''
+  );
+  const [heightM, setHeightM] = useState(
+    editingTree?.payload?.attrs?.height_m != null ? String(editingTree.payload.attrs.height_m) : ''
+  );
+  const [health, setHealth] = useState(String(editingTree?.payload?.attrs?.health || 'good'));
+  const [fruiting, setFruiting] = useState(Boolean(editingTree?.payload?.attrs?.fruiting));
+
+  const [existingPhotos, setExistingPhotos] = useState<TreePhoto[]>(
+    editingTree?.payload?.photos || []
+  );
+  const [newPhotos, setNewPhotos] = useState<ProcessedPhoto[]>([]);
+  const [exifSuggestion, setExifSuggestion] = useState<{ lat: number; lng: number } | null>(null);
+  const [busyStatus, setBusyStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      for (const p of newPhotos) {
+        URL.revokeObjectURL(p.previewUrl);
+      }
+    };
+  }, []);
+
+  const handleFileSelect = async (e: Event) => {
+    const input = e.target as HTMLInputElement;
+    const files = Array.from(input.files || []);
+    input.value = '';
+    if (files.length === 0) return;
+
+    const remaining = Math.max(0, 8 - existingPhotos.length - newPhotos.length);
+    const batch = files.slice(0, remaining);
+    setError(null);
+    setBusyStatus('Compressing & stripping EXIF from photo…');
+
+    try {
+      const processed: ProcessedPhoto[] = [];
+      for (const f of batch) {
+        const p = await processPhotoFile(f);
+        processed.push(p);
+        if (p.exifGps && !exifSuggestion && !editingTree) {
+          setExifSuggestion(p.exifGps);
+        }
+      }
+      setNewPhotos((prev) => [...prev, ...processed]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Photo processing failed');
+    } finally {
+      setBusyStatus(null);
+    }
+  };
+
+  const removeNewPhoto = (idx: number) => {
+    setNewPhotos((prev) => {
+      const target = prev[idx];
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
+  const handleSubmit = async (e: Event) => {
+    e.preventDefault();
+    if (busyStatus) return;
+    setError(null);
+
+    if (!name.trim() && !speciesCommon.trim() && !speciesSci.trim()) {
+      setError('Enter at least a tree name or species so others can search for it.');
+      return;
+    }
+
+    try {
+      const uploadedPhotos: TreePhoto[] = [...existingPhotos];
+
+      if (newPhotos.length > 0) {
+        setBusyStatus(`Uploading ${newPhotos.length} compressed photo(s)…`);
+        for (const p of newPhotos) {
+          await uploadMediaBlob(p.displayBytes, p.mime, p.displaySha256);
+          await uploadMediaBlob(p.thumbBytes, p.mime, p.thumbSha256);
+          uploadedPhotos.push({
+            sha256: p.displaySha256,
+            thumb_sha256: p.thumbSha256,
+            w: p.w,
+            h: p.h,
+            mime: p.mime
+          });
+        }
+      }
+
+      const attrs: Record<string, unknown> = {
+        health,
+        fruiting
+      };
+      if (dbhCm.trim() && Number.isFinite(Number(dbhCm))) {
+        attrs.dbh_cm = Number(dbhCm);
+      }
+      if (heightM.trim() && Number.isFinite(Number(heightM))) {
+        attrs.height_m = Number(heightM);
+      }
+
+      const treeId = editingTree ? editingTree.tree_id : uuidv7();
+      const rev = editingTree ? editingTree.rev + 1 : 1;
+      const prevSig = editingTree ? editingTree.tip_sig : null;
+
+      const data = {
+        v: 1,
+        tree_id: treeId,
+        rev,
+        prev_sig: prevSig,
+        list_id: editingTree ? editingTree.list_id : listId,
+        author_pubkey: identity.publicKey,
+        ts: Date.now(),
+        visibility: editingTree ? editingTree.visibility : 'public',
+        payload: {
+          lat: Number(coords.lat.toFixed(6)),
+          lng: Number(coords.lng.toFixed(6)),
+          gps_accuracy_m: gpsAccuracyM != null ? Number(gpsAccuracyM.toFixed(1)) : null,
+          name: name.trim() || null,
+          species_common: speciesCommon.trim() || null,
+          species_scientific: speciesSci.trim() || null,
+          description: description.trim() || null,
+          attrs,
+          photos: uploadedPhotos,
+          tags: normalizeTags(tagsRaw)
+        }
+      };
+
+      setBusyStatus('Signing & broadcasting to Saito…');
+      const sig = signCanonicalData(data, identity.privateKey);
+      const envelope = {
+        module: 'Entmoot',
+        request: 'tree_upsert',
+        data,
+        opt: { client: 'web-v1' },
+        sig,
+        access_hash: null
+      };
+
+      await submitSignedEnvelope(envelope);
+      onSuccess(treeId, editingTree ? 'updated' : 'created');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to publish tree');
+      setBusyStatus(null);
+    }
+  };
+
+  return (
+    <aside class="sheet" aria-label={editingTree ? 'Edit tree' : 'Add tree'}>
+      <div class="sheet-handle" />
+      <div class="sheet-header">
+        <div>
+          <h2 class="sheet-title">{editingTree ? 'Edit Tree' : 'Add Tree'}</h2>
+          <div class="sheet-subtitle">
+            {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+            {gpsAccuracyM != null ? ` (±${Math.round(gpsAccuracyM)}m)` : ''}
+          </div>
+        </div>
+        <button class="icon-btn" type="button" aria-label="Close form" onClick={onClose}>
+          ✕
+        </button>
+      </div>
+
+      <form id="add-tree-form" class="sheet-body" onSubmit={handleSubmit}>
+        {error && <div class="error-banner">{error}</div>}
+        {busyStatus && <div class="status-banner">{busyStatus}</div>}
+
+        <div class="field">
+          <label>Photos (compressed locally, EXIF/GPS stripped)</label>
+          <div class="photo-preview-grid">
+            {existingPhotos.map((p, i) => (
+              <div key={p.sha256} class="photo-preview-item">
+                <img src={mediaUrl(p.thumb_sha256)} alt="Existing tree" />
+                <button
+                  type="button"
+                  class="photo-remove-btn"
+                  aria-label="Remove photo"
+                  onClick={() => setExistingPhotos((prev) => prev.filter((_, idx) => idx !== i))}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+            {newPhotos.map((p, i) => (
+              <div key={p.displaySha256} class="photo-preview-item">
+                <img src={p.previewUrl} alt="New tree preview" />
+                <button
+                  type="button"
+                  class="photo-remove-btn"
+                  aria-label="Remove photo"
+                  onClick={() => removeNewPhoto(i)}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+          {existingPhotos.length + newPhotos.length < 8 && (
+            <label class="btn-secondary" style="margin-top:6px; cursor:pointer">
+              📷 Add Photo (Camera or Library)
+              <input
+                type="file"
+                accept="image/*,.heic,.heif"
+                multiple
+                style="display:none"
+                onChange={handleFileSelect}
+              />
+            </label>
+          )}
+          {exifSuggestion && (
+            <button
+              type="button"
+              class="chip-btn"
+              style="margin-top:4px; align-self:flex-start"
+              onClick={() => {
+                onSnapCoords(exifSuggestion.lat, exifSuggestion.lng);
+                setExifSuggestion(null);
+              }}
+            >
+              📍 Use photo GPS ({exifSuggestion.lat.toFixed(4)}, {exifSuggestion.lng.toFixed(4)})
+            </button>
+          )}
+        </div>
+
+        <div class="field">
+          <label for="tree-name">Tree Name (optional)</label>
+          <input
+            id="tree-name"
+            class="text-input"
+            placeholder="e.g. Grandmother Oak"
+            maxLength={120}
+            value={name}
+            onInput={(e) => setName((e.target as HTMLInputElement).value)}
+          />
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="species-com">Common Species</label>
+            <input
+              id="species-com"
+              class="text-input"
+              placeholder="Coast Live Oak"
+              maxLength={120}
+              value={speciesCommon}
+              onInput={(e) => setSpeciesCommon((e.target as HTMLInputElement).value)}
+            />
+          </div>
+          <div class="field">
+            <label for="species-sci">Scientific Name</label>
+            <input
+              id="species-sci"
+              class="text-input"
+              placeholder="Quercus agrifolia"
+              maxLength={120}
+              value={speciesSci}
+              onInput={(e) => setSpeciesSci((e.target as HTMLInputElement).value)}
+            />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="tree-desc">Notes &amp; Observations</label>
+          <textarea
+            id="tree-desc"
+            class="text-area"
+            placeholder="Canopy, wildlife, landmarks, access notes…"
+            maxLength={2000}
+            value={description}
+            onInput={(e) => setDescription((e.target as HTMLTextAreaElement).value)}
+          />
+        </div>
+
+        <div class="field">
+          <label for="tree-tags">Tags (comma separated)</label>
+          <input
+            id="tree-tags"
+            class="text-input"
+            placeholder="heritage, shade, fruiting"
+            value={tagsRaw}
+            onInput={(e) => setTagsRaw((e.target as HTMLInputElement).value)}
+          />
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="tree-dbh">Trunk DBH (cm)</label>
+            <input
+              id="tree-dbh"
+              class="text-input"
+              type="number"
+              inputMode="decimal"
+              min="0"
+              placeholder="e.g. 120"
+              value={dbhCm}
+              onInput={(e) => setDbhCm((e.target as HTMLInputElement).value)}
+            />
+          </div>
+          <div class="field">
+            <label for="tree-height">Height (m)</label>
+            <input
+              id="tree-height"
+              class="text-input"
+              type="number"
+              inputMode="decimal"
+              min="0"
+              placeholder="e.g. 18"
+              value={heightM}
+              onInput={(e) => setHeightM((e.target as HTMLInputElement).value)}
+            />
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="tree-health">Health</label>
+            <select
+              id="tree-health"
+              class="select-input"
+              value={health}
+              onChange={(e) => setHealth((e.target as HTMLSelectElement).value)}
+            >
+              <option value="excellent">Excellent</option>
+              <option value="good">Good</option>
+              <option value="fair">Fair</option>
+              <option value="poor">Poor</option>
+              <option value="dead">Dead / Snag</option>
+            </select>
+          </div>
+          <div class="field" style="justify-content:flex-end">
+            <label style="display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer">
+              <input
+                type="checkbox"
+                checked={fruiting}
+                onChange={(e) => setFruiting((e.target as HTMLInputElement).checked)}
+              />
+              Currently fruiting
+            </label>
+          </div>
+        </div>
+
+      </form>
+
+      <div class="sheet-footer">
+        <button type="button" class="btn-secondary" onClick={onClose} disabled={Boolean(busyStatus)}>
+          Cancel
+        </button>
+        <button type="submit" form="add-tree-form" class="btn-primary btn-grow" disabled={Boolean(busyStatus)}>
+          {busyStatus ? 'Publishing…' : editingTree ? 'Save Edit' : 'Publish Tree'}
+        </button>
+      </div>
+    </aside>
+  );
+}

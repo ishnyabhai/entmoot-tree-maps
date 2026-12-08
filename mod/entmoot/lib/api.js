@@ -1,0 +1,255 @@
+'use strict';
+
+const fs = require('node:fs');
+const { REQUEST_TYPES, validateEnvelope } = require('./schema');
+const { verifyCanonical } = require('./crypto');
+const { MAX_MEDIA_BYTES } = require('./media');
+
+function parseBbox(raw) {
+  if (!raw) return null;
+  const parts = String(raw).split(',').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) {
+    return { error: 'bbox must be 4 comma-separated numbers: minLng,minLat,maxLng,maxLat' };
+  }
+  const [minLng, minLat, maxLng, maxLat] = parts;
+  if (minLng < -180 || maxLng > 180 || minLat < -90 || maxLat > 90 || minLng > maxLng || minLat > maxLat) {
+    return { error: 'bbox coordinates out of valid geographic bounds' };
+  }
+  return { bbox: [minLng, minLat, maxLng, maxLat] };
+}
+
+function toGeoJson(result) {
+  return {
+    type: 'FeatureCollection',
+    meta: {
+      total: result.total,
+      limit: result.limit,
+      offset: result.offset
+    },
+    features: result.items
+      .filter((item) => typeof item.lat === 'number' && typeof item.lng === 'number')
+      .map((item) => ({
+        type: 'Feature',
+        id: item.tree_id,
+        geometry: {
+          type: 'Point',
+          coordinates: [item.lng, item.lat]
+        },
+        properties: {
+          tree_id: item.tree_id,
+          list_id: item.list_id,
+          visibility: item.visibility,
+          rev: item.rev,
+          tip_sig: item.tip_sig,
+          name: item.name,
+          species_common: item.species_common,
+          species_scientific: item.species_scientific,
+          description: item.description,
+          author_pubkey: item.original_author,
+          author_handle: item.author_handle,
+          author_display_name: item.author_display_name,
+          tags: item.payload?.tags || [],
+          photos: item.payload?.photos || [],
+          attrs: item.payload?.attrs || {},
+          created_at: item.created_at,
+          updated_at: item.updated_at
+        }
+      }))
+  };
+}
+
+/**
+ * Mount all Entmoot HTTP + SSE endpoints under /api/entmoot on Saito's Express app.
+ */
+function mountEntmootRoutes(mod, expressapp, express) {
+  const router = express.Router();
+  const jsonParser = express.json({ limit: '64kb' });
+  const rawMediaParser = express.raw({
+    type: ['image/webp', 'image/jpeg', 'image/png', 'application/octet-stream'],
+    limit: `${MAX_MEDIA_BYTES}b`
+  });
+
+  // Health & operational stats
+  router.get('/health', async (_req, res) => {
+    try {
+      const publicKey = await mod.app.wallet.getPublicKey();
+      const mem = process.memoryUsage();
+      res.json({
+        ok: true,
+        module: mod.name,
+        schemaVersion: 1,
+        nodePublicKey: publicKey,
+        stats: mod.db.getStats(),
+        rssMb: Math.round(mem.rss / (1024 * 1024))
+      });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  // ALTCHA-compatible PoW challenge endpoint
+  router.get('/challenge', (req, res) => {
+    const scope = String(req.query.scope || 'default');
+    const maxNumber = scope === 'username' ? 120_000 : mod.pow.defaultMaxNumber;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(mod.pow.createChallenge({ maxNumber }));
+  });
+
+  // Query trees: spatial bbox (R*Tree), FTS5 search, list/author/species/tag filters, sorting
+  router.get('/trees', (req, res) => {
+    const parsedBbox = parseBbox(req.query.bbox);
+    if (parsedBbox && parsedBbox.error) {
+      return res.status(400).json({ ok: false, error: parsedBbox.error });
+    }
+
+    const result = mod.db.queryTrees({
+      bbox: parsedBbox ? parsedBbox.bbox : null,
+      list: req.query.list ? String(req.query.list) : 'public',
+      author: req.query.author ? String(req.query.author) : null,
+      species: req.query.species ? String(req.query.species) : null,
+      tag: req.query.tag ? String(req.query.tag) : null,
+      q: req.query.q ? String(req.query.q) : null,
+      sort: req.query.sort ? String(req.query.sort) : 'newest',
+      order: req.query.order ? String(req.query.order) : null,
+      limit: req.query.limit ? Number(req.query.limit) : 200,
+      offset: req.query.offset ? Number(req.query.offset) : 0
+    });
+
+    const format = String(req.query.format || (parsedBbox ? 'geojson' : 'json')).toLowerCase();
+    if (format === 'geojson') {
+      return res.json(toGeoJson(result));
+    }
+    return res.json({ ok: true, ...result });
+  });
+
+  // Single tree detail + signed revision history
+  router.get('/trees/:id', (req, res) => {
+    const tree = mod.db.getTreeById(String(req.params.id));
+    if (!tree) {
+      return res.status(404).json({ ok: false, error: 'tree not found' });
+    }
+    return res.json({ ok: true, tree });
+  });
+
+  // Public / curated / NFT-gated list directory
+  router.get('/lists', (_req, res) => {
+    res.json({ ok: true, lists: mod.db.listPublicLists() });
+  });
+
+  // Real-time Server-Sent Events stream
+  router.get('/events', (req, res) => {
+    const list = req.query.list ? String(req.query.list) : 'public';
+    mod.sse.subscribe(req, res, { list });
+  });
+
+  // Content-addressed compressed binary photo upload
+  router.post('/media', rawMediaParser, (req, res) => {
+    const powPayload = req.get('X-Entmoot-Pow');
+    if (powPayload) {
+      const powCheck = mod.pow.verifySolution(powPayload);
+      if (!powCheck.ok) {
+        return res.status(400).json({ ok: false, error: `PoW rejected: ${powCheck.error}` });
+      }
+    }
+
+    const expectedSha256 = req.get('X-Content-Sha256') || null;
+    if (!Buffer.isBuffer(req.body)) {
+      return res.status(400).json({ ok: false, error: 'expected raw image binary body' });
+    }
+
+    const saved = mod.media.put(req.body, expectedSha256);
+    if (!saved.ok) {
+      return res.status(400).json(saved);
+    }
+
+    return res.status(201).json({
+      ok: true,
+      sha256: saved.sha256,
+      mime: saved.mime,
+      bytes: saved.bytes,
+      url: `/api/entmoot/media/${saved.sha256}`
+    });
+  });
+
+  // Immutable cached photo streaming
+  router.get('/media/:sha256', (req, res) => {
+    const found = mod.media.locate(String(req.params.sha256).toLowerCase());
+    if (!found) {
+      return res.status(404).json({ ok: false, error: 'media not found' });
+    }
+    res.setHeader('Content-Type', found.mime);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    fs.createReadStream(found.filePath).pipe(res);
+  });
+
+  // Submit a client-signed canonical Entmoot meta-transaction -> relay onto Saito L1
+  router.post('/tx', jsonParser, async (req, res) => {
+    try {
+      const { envelope, pow } = req.body || {};
+
+      // 1. ALTCHA Proof-of-Work anti-spam gate
+      const powCheck = mod.pow.verifySolution(pow);
+      if (!powCheck.ok) {
+        return res.status(400).json({ ok: false, error: `PoW rejected: ${powCheck.error}` });
+      }
+
+      // 2. Strict structural + size validation
+      const validated = validateEnvelope(envelope);
+      if (!validated.ok) {
+        return res.status(400).json({ ok: false, error: validated.error });
+      }
+
+      // 3. Per-author rate limit
+      const rate = mod.pow.checkRateLimit(validated.signerPubkey);
+      if (!rate.ok) {
+        return res.status(429).json({ ok: false, error: rate.error });
+      }
+
+      // 4. End-to-end cryptographic authorship check (Blake3 + secp256k1)
+      if (!verifyCanonical(validated.canonicalString, envelope.sig, validated.signerPubkey)) {
+        return res.status(401).json({ ok: false, error: 'invalid secp256k1 signature over canonical data' });
+      }
+
+      // 5. Phase 1 guard: profile_update requires live NFT ownership verification (Phase 2)
+      if (validated.request === REQUEST_TYPES.PROFILE_UPDATE) {
+        return res.status(501).json({
+          ok: false,
+          error: 'profile_update requires Phase 2 Username NFT ownership verification'
+        });
+      }
+
+      // 6. Build & sign Saito L1 transaction first (before network broadcast)
+      const saitoTx = await mod.buildSignedSaitoTx(envelope);
+      const txSig = saitoTx.signature || null;
+
+      // 7. Apply locally first so invalid revisions/auth fail with 409 without polluting L1
+      const applied = mod.applyVerifiedEnvelope(envelope, txSig);
+      if (!applied.ok) {
+        return res.status(409).json(applied);
+      }
+
+      // 8. Propagate onto Saito L1 (idempotent with onConfirmation)
+      if (applied.status !== 'duplicate') {
+        await mod.propagateSaitoTx(saitoTx);
+      }
+
+      return res.status(201).json({
+        ok: true,
+        ...applied,
+        tx_sig: txSig
+      });
+    } catch (err) {
+      console.error('[Entmoot] POST /tx failed:', err);
+      return res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
+  expressapp.use('/api/entmoot', router);
+}
+
+module.exports = {
+  mountEntmootRoutes,
+  parseBbox,
+  toGeoJson
+};
