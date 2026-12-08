@@ -404,11 +404,32 @@ async function main() {
       })
     });
     assert.equal(clubPost.status, 201);
-    // Bob (no pass) gets 403; Alice (owner/holder) gets 200
-    assert.equal((await fetchJson(`${BASE_URL}/trees?list=${clubListId}&viewer=${bob.publicKey}`)).status, 403);
-    assert.equal((await fetchJson(`${BASE_URL}/trees?list=${clubListId}&viewer=${alice.publicKey}`)).status, 200);
+    // Helper to get cryptographically signed viewer bearer headers
+    async function viewerAuthHeaders(keypair) {
+      const vc = await fetchJson(`${BASE_URL}/auth/challenge`, { method: 'POST' });
+      assert.equal(vc.status, 200);
+      const vs = await fetchJson(`${BASE_URL}/auth/session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pubkey: keypair.publicKey,
+          nonce: vc.json.nonce,
+          sig: signMessage(`entmoot-viewer-auth|${vc.json.nonce}|${keypair.publicKey}`, keypair.privateKey)
+        })
+      });
+      assert.equal(vs.status, 200);
+      return { Authorization: `Bearer ${vs.json.token}` };
+    }
 
-    // Add a tree to the Club list and verify GET /trees/:id enforces pass access too
+    const aliceViewerHeaders = await viewerAuthHeaders(alice);
+    const bobViewerHeaders = await viewerAuthHeaders(bob);
+
+    // Unauthenticated & Bob (no pass) get 403; Alice (verified signed owner/holder) gets 200
+    assert.equal((await fetchJson(`${BASE_URL}/trees?list=${clubListId}`)).status, 403);
+    assert.equal((await fetchJson(`${BASE_URL}/trees?list=${clubListId}`, { headers: bobViewerHeaders })).status, 403);
+    assert.equal((await fetchJson(`${BASE_URL}/trees?list=${clubListId}`, { headers: aliceViewerHeaders })).status, 200);
+
+    // Add a tree to the Club list and verify GET /trees/:id enforces signed viewer auth too
     const clubTreeId = '0194f1c2-3333-7000-8000-000000000334';
     const clubTreeData = {
       v: 1,
@@ -436,8 +457,14 @@ async function main() {
       })
     });
     assert.equal(clubTreePost.status, 201);
-    assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}?viewer=${bob.publicKey}`)).status, 403);
-    assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}?viewer=${alice.publicKey}`)).status, 200);
+    assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}`, { headers: bobViewerHeaders })).status, 403);
+    assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}`, { headers: aliceViewerHeaders })).status, 200);
+
+    // Verify swarm /sync endpoint returns signed envelopes for peer VPS hydration
+    const syncRes = await fetchJson(`${BASE_URL}/sync?since=0`);
+    assert.equal(syncRes.status, 200);
+    assert.ok(syncRes.json.tree_revisions.length >= 2);
+    assert.ok(syncRes.json.lists.length >= 1);
 
     // Tier 2 encrypted photo upload & fetch
     const encBlob = Buffer.from('0123456789abcdef0123456789abcdef_e2e_encrypted_photo');

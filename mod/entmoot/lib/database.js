@@ -1173,6 +1173,61 @@ class EntmootDatabase {
     return { hidden_trees: hiddenTrees, hidden_authors: hiddenAuthors };
   }
 
+  /**
+   * Export signed, self-verifying event envelopes for peer VPS swarm catch-up.
+   * Any newly launched Entmoot VPS can ingest these envelopes and re-verify
+   * every secp256k1 signature locally without trusting the source host.
+   */
+  exportSyncBatch({ since = 0, limit = 500 } = {}) {
+    const safeSince = Math.max(Number(since) || 0, 0);
+    const safeLimit = Math.min(Math.max(Number(limit) || 500, 1), 1000);
+
+    const treeRevisions = this.db
+      .prepare(
+        `SELECT envelope_json, tx_sig, indexed_at
+         FROM tree_revisions
+         WHERE indexed_at > ?
+         ORDER BY indexed_at ASC, id ASC
+         LIMIT ?`
+      )
+      .all(safeSince, safeLimit)
+      .map((r) => ({
+        envelope: JSON.parse(r.envelope_json),
+        tx_sig: r.tx_sig,
+        indexed_at: r.indexed_at
+      }));
+
+    const lists = this.db
+      .prepare(
+        `SELECT * FROM lists
+         WHERE list_id != 'public' AND updated_at > ?
+         ORDER BY updated_at ASC
+         LIMIT 200`
+      )
+      .all(safeSince)
+      .map((r) => this._parseListRow(r));
+
+    const trackedNfts = this.db
+      .prepare(
+        `SELECT * FROM nft_tracking
+         WHERE updated_at > ?
+         ORDER BY updated_at ASC
+         LIMIT 500`
+      )
+      .all(safeSince);
+
+    const lastIndexedAt =
+      treeRevisions.length > 0 ? treeRevisions[treeRevisions.length - 1].indexed_at : safeSince;
+
+    return {
+      since: safeSince,
+      cursor: lastIndexedAt,
+      tree_revisions: treeRevisions,
+      lists,
+      tracked_nfts: trackedNfts
+    };
+  }
+
   getStats() {
     const trees = this.db
       .prepare('SELECT COUNT(*) AS count FROM trees WHERE deleted = 0 AND mod_hidden = 0')

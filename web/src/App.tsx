@@ -6,14 +6,16 @@ import {
   fetchTreeDetail,
   fetchTreesDirectory,
   fetchTreesGeoJson,
+  setViewerAuthProvider,
   subscribeEvents
 } from './lib/api';
 import {
   decryptTreePayload,
-  unwrapListKeyFromOwner,
-  type EncryptedTreePayload
+  unwrapKeyringFromOwner,
+  type EncryptedTreePayload,
+  type ListKeyring
 } from './lib/crypto-e2e';
-import { loadOrCreateIdentity, type LocalIdentity } from './lib/identity';
+import { loadOrCreateIdentity, signRawMessage, type LocalIdentity } from './lib/identity';
 import type {
   QueryFilters,
   TreeGeoJsonCollection,
@@ -50,7 +52,7 @@ export function App() {
   const [adminOpen, setAdminOpen] = useState(() => window.location.hash === '#admin');
   const [listsOpen, setListsOpen] = useState(false);
   const [lists, setLists] = useState<TreeListInfo[]>([]);
-  const [listKeys, setListKeys] = useState<Record<string, Uint8Array>>({});
+  const [listKeys, setListKeys] = useState<Record<string, ListKeyring>>({});
   const [filters, setFilters] = useState<QueryFilters>({
     list: 'public',
     q: '',
@@ -84,21 +86,27 @@ export function App() {
 
   const refreshListsForIdentity = useCallback(async (id: LocalIdentity | null) => {
     try {
-      const res = await fetchLists(id?.publicKey);
+      if (id) {
+        setViewerAuthProvider({
+          pubkey: id.publicKey,
+          signMessage: (msg) => signRawMessage(msg, id.privateKey)
+        });
+      }
+      const res = await fetchLists();
       setLists(res.lists);
       if (id) {
-        const unwrapped: Record<string, Uint8Array> = {};
+        const unwrapped: Record<string, ListKeyring> = {};
         for (const l of res.lists) {
           if (l.visibility === 'private_e2e' && l.my_wrapped_key) {
             try {
-              unwrapped[l.list_id] = await unwrapListKeyFromOwner(
+              unwrapped[l.list_id] = await unwrapKeyringFromOwner(
                 l.my_wrapped_key.wrapped_key,
                 l.my_wrapped_key.iv,
                 id.privateKey,
                 l.owner_pubkey
               );
             } catch {
-              // Key may be from a rotated epoch
+              // Key unreadable
             }
           }
         }
@@ -133,13 +141,13 @@ export function App() {
   const activeListKey = activeList ? listKeys[activeList.list_id] || null : null;
 
   const decryptPrivateRecords = useCallback(
-    async (rawItems: TreeRecord[], key: Uint8Array, activeFilters: QueryFilters): Promise<TreeRecord[]> => {
+    async (rawItems: TreeRecord[], keyring: ListKeyring, activeFilters: QueryFilters): Promise<TreeRecord[]> => {
       const out: TreeRecord[] = [];
       for (const item of rawItems) {
         try {
           const enc = item.payload as unknown as EncryptedTreePayload;
           if (!enc || enc.alg !== 'AES-256-GCM') continue;
-          const plain = await decryptTreePayload(enc, key);
+          const plain = await decryptTreePayload(enc, keyring);
           out.push({
             ...item,
             lat: plain.lat,
@@ -212,7 +220,7 @@ export function App() {
             setGeojson(EMPTY_GEOJSON);
             return;
           }
-          const raw = await fetchTreesDirectory({ list: currentList.list_id }, 500, 0, identity?.publicKey);
+          const raw = await fetchTreesDirectory({ list: currentList.list_id }, 500, 0);
           const decrypted = await decryptPrivateRecords(raw.items, key, activeFilters);
           setGeojson({
             type: 'FeatureCollection',
@@ -246,7 +254,7 @@ export function App() {
           return;
         }
 
-        const fc = await fetchTreesGeoJson(activeBbox, activeFilters, identity?.publicKey);
+        const fc = await fetchTreesGeoJson(activeBbox, activeFilters);
         setGeojson(fc);
       } catch (err) {
         if (err instanceof Error && err.message.includes('Pass required')) {
@@ -270,14 +278,14 @@ export function App() {
             setDirectoryTotal(0);
             return;
           }
-          const raw = await fetchTreesDirectory({ list: currentList.list_id }, 500, 0, identity?.publicKey);
+          const raw = await fetchTreesDirectory({ list: currentList.list_id }, 500, 0);
           const decrypted = await decryptPrivateRecords(raw.items, key, activeFilters);
           setDirectoryItems(decrypted);
           setDirectoryTotal(decrypted.length);
           return;
         }
 
-        const res = await fetchTreesDirectory(activeFilters, 100, 0, identity?.publicKey);
+        const res = await fetchTreesDirectory(activeFilters, 100, 0);
         setDirectoryItems(res.items);
         setDirectoryTotal(res.total);
       } catch (err) {
@@ -389,7 +397,7 @@ export function App() {
   const openTreeDetail = useCallback(
     async (treeId: string) => {
       try {
-        const res = await fetchTreeDetail(treeId, identity?.publicKey);
+        const res = await fetchTreeDetail(treeId);
         let tree = res.tree;
         if (tree.visibility === 'private_e2e') {
           const key = listKeys[tree.list_id];
@@ -617,6 +625,7 @@ export function App() {
           }}
           onIdentityRestored={(next) => {
             setIdentity(next);
+            refreshListsForIdentity(next);
             fetchProfile(next.publicKey).then(setProfile).catch(() => {});
             fetchAdminStatus(next.publicKey)
               .then((st) => setIsAdmin(Boolean(st.isAdmin)))

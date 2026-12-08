@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { fetchEncryptedMediaBytes, mediaUrl, submitSignedEnvelope } from '../lib/api';
-import { decryptMediaBytes } from '../lib/crypto-e2e';
+import { decryptMediaBytes, type ListKeyring } from '../lib/crypto-e2e';
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta } from '../lib/list-meta';
 import type { TreeRecord } from '../lib/types';
@@ -8,7 +8,7 @@ import type { TreeRecord } from '../lib/types';
 interface TreeDetailSheetProps {
   tree: TreeRecord;
   identity: LocalIdentity;
-  listKey: Uint8Array | null;
+  listKey: ListKeyring | null;
   onEdit: (tree: TreeRecord) => void;
   onDeleted: (treeId: string) => void;
   onFilterAuthor: (author: string) => void;

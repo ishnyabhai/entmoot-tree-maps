@@ -24,6 +24,7 @@ const {
   verifyTrackedNftOwner
 } = require('./lib/nft');
 const { AdminController } = require('./lib/admin');
+const ViewerAuth = require('./lib/viewer-auth');
 const { mountEntmootRoutes } = require('./lib/api');
 
 /**
@@ -51,6 +52,7 @@ class Entmoot extends ModTemplate {
     this.pow = null;
     this.sse = null;
     this.admin = null;
+    this.viewerAuth = null;
   }
 
   /**
@@ -94,6 +96,9 @@ class Entmoot extends ModTemplate {
       adminPubkeys,
       localhostOnly: process.env.ENTMOOT_ADMIN_LOCALHOST_ONLY === '1',
       sessionSecret: process.env.ENTMOOT_ADMIN_SECRET || undefined
+    });
+    this.viewerAuth = new ViewerAuth({
+      sessionSecret: process.env.ENTMOOT_VIEWER_SECRET || undefined
     });
 
     console.info(

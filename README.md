@@ -117,6 +117,8 @@ Health check: `curl http://127.0.0.1:12101/api/entmoot/health`
 | `POST /media` | Uploads a compressed WebP/JPEG/PNG binary blob verified by magic bytes and `X-Content-Sha256`. |
 | `GET /media/:sha256` | Streams immutable content-addressed photos (`Cache-Control: immutable`). |
 | `POST /tx` | Verifies ALTCHA PoW + schema + `secp256k1` signature, enforces revision/auth rules, wraps into a Saito L1 TX, and broadcasts. |
+| `POST /auth/challenge` & `/auth/session` | Silent `secp256k1` viewer auth returning a 30-min Bearer token for Private & Club list reads. |
+| `GET /sync` | Streams signed envelopes (`since=<ms>`) so any new VPS can join the swarm and re-verify history locally. |
 | `GET /events` | Server-Sent Events stream pushing confirmed `tree_upsert`, `tree_delete`, and `list_upsert` events. |
 
 ---

@@ -3,8 +3,8 @@ import { fetchProfile, mintListPass, submitSignedEnvelope } from '../lib/api';
 import { uuidv7 } from '../lib/canonical';
 import {
   generateListKey,
-  unwrapListKeyFromOwner,
-  wrapListKeyForMember
+  unwrapKeyringFromOwner,
+  wrapKeyringForMember
 } from '../lib/crypto-e2e';
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta, LIST_VISIBILITY_META } from '../lib/list-meta';
@@ -68,9 +68,9 @@ export function ListsModal({
       let writePolicy: { mode: string; writers: string[] } = { mode: 'owner_only', writers: [] };
 
       if (visibility === 'private_e2e') {
-        const listKey = generateListKey();
-        const wrappedSelf = await wrapListKeyForMember(
-          listKey,
+        const keyring = { 1: generateListKey() };
+        const wrappedSelf = await wrapKeyringForMember(
+          keyring,
           identity.privateKey,
           identity.publicKey
         );
@@ -158,13 +158,13 @@ export function ListsModal({
       const myWrapped = managingList.my_wrapped_key;
       if (!myWrapped) throw new Error('Could not unlock list key on this device.');
 
-      const listKey = await unwrapListKeyFromOwner(
+      const keyring = await unwrapKeyringFromOwner(
         myWrapped.wrapped_key,
         myWrapped.iv,
         identity.privateKey,
         managingList.owner_pubkey
       );
-      const wrappedForPeer = await wrapListKeyForMember(listKey, identity.privateKey, targetPubkey);
+      const wrappedForPeer = await wrapKeyringForMember(keyring, identity.privateKey, targetPubkey);
 
       const nextMembers: ListMemberEntry[] = [
         ...existingMembers,
@@ -230,13 +230,21 @@ export function ListsModal({
     setBusy(true);
     try {
       const remaining = (managingList.members || []).filter((m) => m.pubkey !== pubkeyToRemove);
-      const freshKey = generateListKey();
+      const existingKeyring = managingList.my_wrapped_key
+        ? await unwrapKeyringFromOwner(
+            managingList.my_wrapped_key.wrapped_key,
+            managingList.my_wrapped_key.iv,
+            identity.privateKey,
+            managingList.owner_pubkey
+          )
+        : {};
+      const nextEpoch = (managingList.key_epoch || 1) + 1;
+      const updatedKeyring = { ...existingKeyring, [nextEpoch]: generateListKey() };
       const rewrapped: ListMemberEntry[] = [];
       for (const m of remaining) {
-        const w = await wrapListKeyForMember(freshKey, identity.privateKey, m.pubkey);
+        const w = await wrapKeyringForMember(updatedKeyring, identity.privateKey, m.pubkey);
         rewrapped.push({ pubkey: m.pubkey, role: m.role, wrapped_key: w.wrapped_key, iv: w.iv });
       }
-      const nextEpoch = (managingList.key_epoch || 1) + 1;
       const data = {
         v: 1,
         list_id: managingList.list_id,

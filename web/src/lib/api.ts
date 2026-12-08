@@ -13,6 +13,75 @@ import type {
 
 const API_BASE = '/api/entmoot';
 
+interface ViewerAuthProvider {
+  pubkey: string;
+  signMessage: (msg: string) => string;
+}
+
+let viewerProvider: ViewerAuthProvider | null = null;
+let cachedViewerToken: { pubkey: string; token: string; expiresAt: number } | null = null;
+let inflightViewerLogin: Promise<string | null> | null = null;
+
+/**
+ * Configure silent secp256k1 viewer authentication so Private & Club list requests
+ * automatically send a verified Authorization: Bearer token (zero spoofable query params).
+ */
+export function setViewerAuthProvider(provider: ViewerAuthProvider | null): void {
+  viewerProvider = provider;
+  if (!provider || (cachedViewerToken && cachedViewerToken.pubkey !== provider.pubkey)) {
+    cachedViewerToken = null;
+    inflightViewerLogin = null;
+  }
+}
+
+async function getViewerBearerToken(): Promise<string | null> {
+  if (!viewerProvider) return null;
+  const now = Date.now();
+  if (
+    cachedViewerToken &&
+    cachedViewerToken.pubkey === viewerProvider.pubkey &&
+    cachedViewerToken.expiresAt - now > 60_000
+  ) {
+    return cachedViewerToken.token;
+  }
+  if (inflightViewerLogin) return inflightViewerLogin;
+
+  const activeProvider = viewerProvider;
+  inflightViewerLogin = (async () => {
+    try {
+      const { nonce } = await apiJson<{ ok: true; nonce: string }>(`${API_BASE}/auth/challenge`, {
+        method: 'POST'
+      });
+      const sig = activeProvider.signMessage(`entmoot-viewer-auth|${nonce}|${activeProvider.pubkey}`);
+      const session = await apiJson<{ ok: true; token: string; pubkey: string; expiresAt: number }>(
+        `${API_BASE}/auth/session`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pubkey: activeProvider.pubkey, nonce, sig })
+        }
+      );
+      cachedViewerToken = {
+        pubkey: session.pubkey,
+        token: session.token,
+        expiresAt: session.expiresAt
+      };
+      return session.token;
+    } catch {
+      return null;
+    } finally {
+      inflightViewerLogin = null;
+    }
+  })();
+
+  return inflightViewerLogin;
+}
+
+async function viewerHeaders(): Promise<Record<string, string>> {
+  const token = await getViewerBearerToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
@@ -38,41 +107,43 @@ function buildQueryParams(filters: Partial<QueryFilters>, extra?: Record<string,
   return sp.toString();
 }
 
-export function fetchTreesGeoJson(
+export async function fetchTreesGeoJson(
   bbox: [number, number, number, number],
-  filters: Partial<QueryFilters>,
-  viewerPubkey?: string
+  filters: Partial<QueryFilters>
 ): Promise<TreeGeoJsonCollection> {
   const qs = buildQueryParams(filters, {
     bbox: bbox.map((n) => n.toFixed(6)).join(','),
     format: 'geojson',
-    limit: 500,
-    viewer: viewerPubkey
+    limit: 500
   });
-  return apiJson<TreeGeoJsonCollection>(`${API_BASE}/trees?${qs}`);
+  return apiJson<TreeGeoJsonCollection>(`${API_BASE}/trees?${qs}`, {
+    headers: await viewerHeaders()
+  });
 }
 
-export function fetchTreesDirectory(
+export async function fetchTreesDirectory(
   filters: Partial<QueryFilters>,
   limit = 100,
-  offset = 0,
-  viewerPubkey?: string
+  offset = 0
 ): Promise<{ ok: true; total: number; limit: number; offset: number; items: TreeRecord[] }> {
-  const qs = buildQueryParams(filters, { format: 'json', limit, offset, viewer: viewerPubkey });
-  return apiJson(`${API_BASE}/trees?${qs}`);
+  const qs = buildQueryParams(filters, { format: 'json', limit, offset });
+  return apiJson(`${API_BASE}/trees?${qs}`, {
+    headers: await viewerHeaders()
+  });
 }
 
-export function fetchTreeDetail(
-  treeId: string,
-  viewerPubkey?: string
+export async function fetchTreeDetail(
+  treeId: string
 ): Promise<{ ok: true; tree: TreeRecord }> {
-  const qs = viewerPubkey ? `?viewer=${encodeURIComponent(viewerPubkey)}` : '';
-  return apiJson(`${API_BASE}/trees/${encodeURIComponent(treeId)}${qs}`);
+  return apiJson(`${API_BASE}/trees/${encodeURIComponent(treeId)}`, {
+    headers: await viewerHeaders()
+  });
 }
 
-export function fetchLists(viewerPubkey?: string): Promise<{ ok: true; lists: TreeListInfo[] }> {
-  const qs = viewerPubkey ? `?viewer=${encodeURIComponent(viewerPubkey)}` : '';
-  return apiJson(`${API_BASE}/lists${qs}`);
+export async function fetchLists(): Promise<{ ok: true; lists: TreeListInfo[] }> {
+  return apiJson(`${API_BASE}/lists`, {
+    headers: await viewerHeaders()
+  });
 }
 
 export async function mintListPass(

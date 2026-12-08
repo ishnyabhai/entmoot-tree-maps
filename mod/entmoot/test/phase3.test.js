@@ -6,9 +6,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { generateKeypair, signData, sha256Hex } = require('../lib/crypto');
+const { generateKeypair, signData, signMessage, sha256Hex } = require('../lib/crypto');
 const EntmootDatabase = require('../lib/database');
 const { MediaStore } = require('../lib/media');
+const ViewerAuth = require('../lib/viewer-auth');
 const {
   NFT_TYPE_LIST,
   buildFallbackNftId,
@@ -325,4 +326,60 @@ test('media: stores and locates opaque AES-GCM encrypted blobs by SHA-256', () =
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('viewer-auth: issues signed secp256k1 bearer sessions and rejects forged/replayed challenges', () => {
+  const auth = new ViewerAuth();
+  const alice = generateKeypair();
+  const bob = generateKeypair();
+
+  const { nonce } = auth.issueChallenge();
+
+  // Bob cannot impersonate Alice by passing Alice's pubkey with Bob's signature
+  const spoofed = auth.createSession({
+    pubkey: alice.publicKey,
+    nonce,
+    sig: signMessage(`entmoot-viewer-auth|${nonce}|${alice.publicKey}`, bob.privateKey)
+  });
+  assert.equal(spoofed.ok, false);
+
+  // Fresh challenge signed by Alice succeeds
+  const ch2 = auth.issueChallenge();
+  const ok = auth.createSession({
+    pubkey: alice.publicKey,
+    nonce: ch2.nonce,
+    sig: signMessage(`entmoot-viewer-auth|${ch2.nonce}|${alice.publicKey}`, alice.privateKey)
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(auth.verifyBearerHeader(`Bearer ${ok.token}`), alice.publicKey);
+  assert.equal(auth.verifyBearerHeader(`Bearer ${ok.token}tamper`), null);
+  assert.equal(auth.verifyBearerHeader(''), null);
+});
+
+test('database: exportSyncBatch streams signed envelopes for new VPS swarm catch-up', () => {
+  const db = new EntmootDatabase(':memory:');
+  const alice = generateKeypair();
+  db.applyTreeUpsert(
+    signedEnvelope(
+      'tree_upsert',
+      {
+        v: 1,
+        tree_id: '0194f1c2-9999-7000-8000-000000000001',
+        rev: 1,
+        prev_sig: null,
+        list_id: 'public',
+        author_pubkey: alice.publicKey,
+        ts: 1765148400000,
+        visibility: 'public',
+        payload: { lat: 37.77, lng: -122.42, name: 'Swarm Oak' }
+      },
+      alice.privateKey
+    ),
+    'tx_sig_swarm_1'
+  );
+  const batch = db.exportSyncBatch({ since: 0 });
+  assert.equal(batch.tree_revisions.length, 1);
+  assert.equal(batch.tree_revisions[0].envelope.data.payload.name, 'Swarm Oak');
+  assert.ok(batch.cursor > 0);
+  db.close();
 });

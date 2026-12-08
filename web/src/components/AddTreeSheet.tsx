@@ -10,7 +10,8 @@ import { normalizeTags, uuidv7 } from '../lib/canonical';
 import {
   encryptMediaBytes,
   encryptTreePayload,
-  sha256HexBytes
+  sha256HexBytes,
+  type ListKeyring
 } from '../lib/crypto-e2e';
 import { signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta } from '../lib/list-meta';
@@ -22,7 +23,7 @@ interface AddTreeSheetProps {
   coords: { lat: number; lng: number };
   gpsAccuracyM: number | null;
   activeList: TreeListInfo | null;
-  activeListKey: Uint8Array | null;
+  activeListKey: ListKeyring | null;
   editingTree: TreeRecord | null;
   onSnapCoords: (lat: number, lng: number) => void;
   onSuccess: (treeId: string, action: 'created' | 'updated') => void;
@@ -199,11 +200,7 @@ export function AddTreeSheet({
       if (isPrivateList) {
         if (!activeListKey) throw new Error('Private list encryption key is unavailable.');
         setBusyStatus('Encrypting tree location & notes on device…');
-        wirePayload = await encryptTreePayload(
-          plaintextPayload,
-          activeListKey,
-          activeList?.key_epoch || 1
-        );
+        wirePayload = await encryptTreePayload(plaintextPayload, activeListKey);
       }
 
       const data = {

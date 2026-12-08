@@ -103,6 +103,31 @@ function mountEntmootRoutes(mod, expressapp, express) {
     res.json(mod.pow.createChallenge({ maxNumber }));
   });
 
+  // Signed viewer authentication (replaces spoofable ?viewer= query params)
+  router.post('/auth/challenge', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, ...mod.viewerAuth.issueChallenge() });
+  });
+
+  router.post('/auth/session', jsonParser, (req, res) => {
+    const { pubkey, nonce, sig } = req.body || {};
+    const result = mod.viewerAuth.createSession({ pubkey, nonce, sig });
+    if (!result.ok) {
+      return res.status(result.status || 401).json({ ok: false, error: result.error });
+    }
+    return res.json(result);
+  });
+
+  // Swarm sync endpoint: streams signed envelopes so a new VPS can hydrate & re-verify locally
+  router.get('/sync', (req, res) => {
+    const since = req.query.since ? Number(req.query.since) : 0;
+    const limit = req.query.limit ? Number(req.query.limit) : 500;
+    res.json({
+      ok: true,
+      ...mod.db.exportSyncBatch({ since, limit })
+    });
+  });
+
   // Query trees: spatial bbox (R*Tree), FTS5 search, list/author/species/tag filters, sorting
   router.get('/trees', (req, res) => {
     const parsedBbox = parseBbox(req.query.bbox);
@@ -111,15 +136,15 @@ function mountEntmootRoutes(mod, expressapp, express) {
     }
 
     const listId = req.query.list ? String(req.query.list) : 'public';
-    const viewer = req.query.viewer ? String(req.query.viewer) : null;
+    const verifiedViewer = mod.viewerAuth.verifyBearerHeader(req.get('Authorization') || '');
 
-    // Enforce Tier 3 Club / Pass-Gated read access & Tier 2 membership visibility
+    // Enforce Tier 3 Club / Pass-Gated read access & Tier 2 membership visibility via verified viewer token
     if (listId !== 'public' && listId !== 'all') {
       const list = mod.db.getListById(listId);
       if (!list) {
         return res.status(404).json({ ok: false, error: 'list not found' });
       }
-      if (list.visibility === 'nft_gated' && !hasListPassAccess(mod.db, list, viewer)) {
+      if (list.visibility === 'nft_gated' && !hasListPassAccess(mod.db, list, verifiedViewer)) {
         return res.status(403).json({
           ok: false,
           error: 'Pass required to unlock this Club list',
@@ -128,9 +153,9 @@ function mountEntmootRoutes(mod, expressapp, express) {
       }
       if (list.visibility === 'private_e2e') {
         const isMember =
-          viewer &&
-          (list.owner_pubkey === viewer ||
-            (Array.isArray(list.members) && list.members.some((m) => m.pubkey === viewer)));
+          verifiedViewer &&
+          (list.owner_pubkey === verifiedViewer ||
+            (Array.isArray(list.members) && list.members.some((m) => m.pubkey === verifiedViewer)));
         if (!isMember) {
           return res.status(403).json({
             ok: false,
@@ -167,10 +192,10 @@ function mountEntmootRoutes(mod, expressapp, express) {
     if (!tree) {
       return res.status(404).json({ ok: false, error: 'tree not found' });
     }
-    const viewer = req.query.viewer ? String(req.query.viewer) : null;
+    const verifiedViewer = mod.viewerAuth.verifyBearerHeader(req.get('Authorization') || '');
     if (tree.visibility === 'nft_gated') {
       const list = mod.db.getListById(tree.list_id);
-      if (list && !hasListPassAccess(mod.db, list, viewer)) {
+      if (list && !hasListPassAccess(mod.db, list, verifiedViewer)) {
         return res.status(403).json({
           ok: false,
           error: 'Pass required to unlock this Club tree',
@@ -181,9 +206,9 @@ function mountEntmootRoutes(mod, expressapp, express) {
       const list = mod.db.getListById(tree.list_id);
       const isMember =
         list &&
-        viewer &&
-        (list.owner_pubkey === viewer ||
-          (Array.isArray(list.members) && list.members.some((m) => m.pubkey === viewer)));
+        verifiedViewer &&
+        (list.owner_pubkey === verifiedViewer ||
+          (Array.isArray(list.members) && list.members.some((m) => m.pubkey === verifiedViewer)));
       if (!isMember) {
         return res.status(403).json({
           ok: false,
@@ -202,10 +227,10 @@ function mountEntmootRoutes(mod, expressapp, express) {
     res.json({ ok: true, items: mod.db.getSpeciesSuggestions(q, limit) });
   });
 
-  // Public, curated, NFT-gated, and viewer's invited private_e2e lists
+  // Public, curated, NFT-gated, and verified viewer's invited private_e2e lists
   router.get('/lists', (req, res) => {
-    const viewer = req.query.viewer ? String(req.query.viewer) : null;
-    res.json({ ok: true, lists: mod.db.listPublicLists(viewer) });
+    const verifiedViewer = mod.viewerAuth.verifyBearerHeader(req.get('Authorization') || '');
+    res.json({ ok: true, lists: mod.db.listPublicLists(verifiedViewer) });
   });
 
   // Mint a transferable Bound-UTXO Split NFT (`entmoot-list`) for a Tier 3 Club list
