@@ -13,7 +13,8 @@ Living handoff document capturing completed milestones, verified `SaitoTech/sait
 | **Phase 1B (Frontend)** | Standalone `web/` SPA (Preact + Vite + TypeScript + plain CSS + MapLibre GL JS + OpenFreeMap + silent key + GPS/HEIC/EXIF-strip pipeline + search/sort/filter) | **Done** |
 | **Phase 2 (Identity & Admin)** | Crowdsourced species autocomplete, live Bound-UTXO NFT tracking, Pattern 1 Editable Username NFTs (`entmoot-handle`), WebAuthn PRF Passkey backup, Modtools + pubkey-signed `/admin` panel | **Done** |
 | **Phase 3 (Permissioned Lists)** | Tier 2 Private E2E (AES-256-GCM + ECDH + key-epoch revocation + encrypted photos), Tier 4 Curated Public, Tier 3 Club Pass-Gated Split NFT (`entmoot-list`) + RustScript (`CHECKOWNNFTWHERE`), plain-English List UI | **Done** |
-| **Phase 4 (VPS Deploy)** | CI-only build, strip unused `saito/node/mods/*` & `rust/`, Caddy/Nginx + HTTPS, systemd memory caps, automated SQLite/media backups, optional PMTiles escape hatch | **Next** |
+| **UI Polish (Zen Minimalism)** | Warm botanical paper theme (`#faf9f5` glass), monochrome SVG icons (`Icons.tsx`), airy bottom dock (`Trees` / GPS / `+ Add`), editorial serif titles, hairline metadata rows, progressive disclosure on forms/details/recovery; visually verified at `390×844` & `1280×800` | **Done** |
+| **Phase 4 (VPS Deploy)** | Swarm peer sync CLI (`scripts/sync-peer.cjs`), CI-only build, strip unused `saito/node/mods/*` & `rust/`, Caddy/Nginx + HTTPS, systemd memory caps, automated SQLite/media backups, GitHub Actions CI | **Next** |
 
 ---
 
@@ -84,7 +85,8 @@ Keep these verified facts in mind when modifying backend/NFT/crypto code:
 - **Boot smoke test (`./scripts/verify-boot.sh`):** Passes.
 - **Live E2E test (`node scripts/verify-e2e.cjs`):** 9/9 stages passing against a real single-module headless Saito node (`277 MB` dev `ts-node` RSS): boot, media upload/fetch, ALTCHA PoW + replay block, Saito L1 `tree_upsert`, R\*Tree GeoJSON + FTS5 + species autocomplete, Username NFT claim + zero-fee rename (`@treebeard -> @fangorn`), admin pubkey auth + overview + Modtools hide/restore + signed mod list, signed viewer bearer auth + Phase 3 Club Split NFT pass gating (`403`/`200` on both `/trees` and `/trees/:id`) + encrypted media store + swarm `/sync`, `409` unauthorized edit + `rev=2` SSE delivery, and `rev=3` soft-delete audit trail.
 - **Client E2E crypto verification:** Verified browser `secp256k1` ECDH X-coordinate + AES-256-GCM multi-epoch `ListKeyring` wrap/unwrap round-trip (remaining members retain prior epoch keys after revocation so older trees stay readable while removed members are locked out of new trees).
-- **Frontend build (`npm --prefix web run build`):** `tsc --noEmit` + Vite production build pass with 0 errors in ~1s (`index.js` = `61.67 KB` gz including all Phase 1–3 UI & crypto; `index.css` = `12.71 KB` gz; `maplibre` chunk = `283.72 KB` gz).
+- **Frontend build (`npm --prefix web run build`):** `tsc --noEmit` + Vite production build pass with 0 errors in ~1s (`index.js` = `62.75 KB` gz including all Phase 1–3 UI, SVG icons & crypto; `index.css` = `13.08 KB` gz; `maplibre` chunk = `283.72 KB` gz).
+- **Live browser verification (Zen UI pass):** Verified at both mobile (`390×844`) and desktop (`1280×800`) against live headless Saito node + Vite dev server: `0` console/page errors, `0` horizontal overflow, clean attribution clearance, unclipped placeholders, collapsed progressive disclosures on Add Tree / Tree Detail / Identity backup.
 
 ---
 

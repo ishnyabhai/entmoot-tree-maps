@@ -17,6 +17,13 @@ import { signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta } from '../lib/list-meta';
 import { processPhotoFile, type ProcessedPhoto } from '../lib/media';
 import type { SpeciesSuggestion, TreeListInfo, TreePhoto, TreeRecord } from '../lib/types';
+import {
+  IconCamera,
+  IconChevron,
+  IconClose,
+  IconCrosshair,
+  ListVisibilityIcon
+} from './Icons';
 
 interface AddTreeSheetProps {
   identity: LocalIdentity;
@@ -60,6 +67,14 @@ export function AddTreeSheet({
   );
   const [health, setHealth] = useState(String(editingTree?.payload?.attrs?.health || 'good'));
   const [fruiting, setFruiting] = useState(Boolean(editingTree?.payload?.attrs?.fruiting));
+  const [showDetails, setShowDetails] = useState(
+    Boolean(
+      editingTree?.payload?.tags?.length ||
+        editingTree?.payload?.attrs?.dbh_cm != null ||
+        editingTree?.payload?.attrs?.height_m != null ||
+        editingTree?.payload?.attrs?.fruiting
+    )
+  );
 
   const [existingPhotos, setExistingPhotos] = useState<TreePhoto[]>(
     editingTree?.payload?.photos || []
@@ -246,57 +261,64 @@ export function AddTreeSheet({
           </div>
         </div>
         <button class="icon-btn" type="button" aria-label="Close form" onClick={onClose}>
-          ✕
+          <IconClose size={16} />
         </button>
       </div>
 
       <form id="add-tree-form" class="sheet-body" onSubmit={handleSubmit}>
         <div
           class="status-banner"
-          style={`background:${listMeta.badgeBg}; color:${listMeta.badgeColor}; border:1px solid ${listMeta.pinColor}33`}
+          style={`display:flex; align-items:flex-start; gap:10px; background:${listMeta.badgeBg}; color:${listMeta.badgeColor}; border:1px solid var(--hairline)`}
         >
-          <strong>
-            {listMeta.icon} {editingTree ? 'Saving to' : 'Adding to'} {activeList?.name || 'Public Map'} (
-            {listMeta.shortBadge})
-          </strong>
-          <div style="font-size:12px; font-weight:400; margin-top:2px">{listMeta.postingNotice}</div>
+          <span style="margin-top:2px; flex-shrink:0">
+            <ListVisibilityIcon visibility={targetVisibility} size={15} />
+          </span>
+          <div>
+            <div style="font-weight:600; font-size:13px">
+              {editingTree ? 'Saving to' : 'Adding to'} {activeList?.name || 'Public Map'}
+            </div>
+            <div style="font-size:12px; opacity:0.84; margin-top:2px">{listMeta.postingNotice}</div>
+          </div>
         </div>
         {error && <div class="error-banner">{error}</div>}
         {busyStatus && <div class="status-banner">{busyStatus}</div>}
 
         <div class="field">
-          <label>Photos (compressed locally, EXIF/GPS stripped)</label>
-          <div class="photo-preview-grid">
-            {existingPhotos.map((p, i) => (
-              <div key={p.sha256} class="photo-preview-item">
-                <img src={mediaUrl(p.thumb_sha256)} alt="Existing tree" />
-                <button
-                  type="button"
-                  class="photo-remove-btn"
-                  aria-label="Remove photo"
-                  onClick={() => setExistingPhotos((prev) => prev.filter((_, idx) => idx !== i))}
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
-            {newPhotos.map((p, i) => (
-              <div key={p.displaySha256} class="photo-preview-item">
-                <img src={p.previewUrl} alt="New tree preview" />
-                <button
-                  type="button"
-                  class="photo-remove-btn"
-                  aria-label="Remove photo"
-                  onClick={() => removeNewPhoto(i)}
-                >
-                  ✕
-                </button>
-              </div>
-            ))}
-          </div>
+          <label>Photos (compressed locally, EXIF stripped)</label>
+          {existingPhotos.length + newPhotos.length > 0 && (
+            <div class="photo-preview-grid">
+              {existingPhotos.map((p, i) => (
+                <div key={p.sha256} class="photo-preview-item">
+                  <img src={mediaUrl(p.thumb_sha256)} alt="Existing tree" />
+                  <button
+                    type="button"
+                    class="photo-remove-btn"
+                    aria-label="Remove photo"
+                    onClick={() => setExistingPhotos((prev) => prev.filter((_, idx) => idx !== i))}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                </div>
+              ))}
+              {newPhotos.map((p, i) => (
+                <div key={p.displaySha256} class="photo-preview-item">
+                  <img src={p.previewUrl} alt="New tree preview" />
+                  <button
+                    type="button"
+                    class="photo-remove-btn"
+                    aria-label="Remove photo"
+                    onClick={() => removeNewPhoto(i)}
+                  >
+                    <IconClose size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {existingPhotos.length + newPhotos.length < 8 && (
-            <label class="btn-secondary" style="margin-top:6px; cursor:pointer">
-              📷 Add Photo (Camera or Library)
+            <label class="btn-secondary" style="cursor:pointer">
+              <IconCamera size={16} />
+              <span>Add Photo</span>
               <input
                 type="file"
                 accept="image/*,.heic,.heif"
@@ -316,7 +338,10 @@ export function AddTreeSheet({
                 setExifSuggestion(null);
               }}
             >
-              📍 Use photo GPS ({exifSuggestion.lat.toFixed(4)}, {exifSuggestion.lng.toFixed(4)})
+              <IconCrosshair size={14} />
+              <span>
+                Use photo GPS ({exifSuggestion.lat.toFixed(4)}, {exifSuggestion.lng.toFixed(4)})
+              </span>
             </button>
           )}
         </div>
@@ -416,73 +441,91 @@ export function AddTreeSheet({
           />
         </div>
 
-        <div class="field">
-          <label for="tree-tags">Tags (comma separated)</label>
-          <input
-            id="tree-tags"
-            class="text-input"
-            placeholder="heritage, shade, fruiting"
-            value={tagsRaw}
-            onInput={(e) => setTagsRaw((e.target as HTMLInputElement).value)}
-          />
-        </div>
+        <button
+          type="button"
+          class="disclosure-btn"
+          aria-expanded={showDetails}
+          onClick={() => setShowDetails((v) => !v)}
+        >
+          <span>More details (tags, trunk, health)</span>
+          <span
+            style={`display:inline-flex; transition:transform 0.15s ease; transform:rotate(${showDetails ? '180deg' : '0deg'})`}
+          >
+            <IconChevron size={15} />
+          </span>
+        </button>
 
-        <div class="field-row">
-          <div class="field">
-            <label for="tree-dbh">Trunk DBH (cm)</label>
-            <input
-              id="tree-dbh"
-              class="text-input"
-              type="number"
-              inputMode="decimal"
-              min="0"
-              placeholder="e.g. 120"
-              value={dbhCm}
-              onInput={(e) => setDbhCm((e.target as HTMLInputElement).value)}
-            />
-          </div>
-          <div class="field">
-            <label for="tree-height">Height (m)</label>
-            <input
-              id="tree-height"
-              class="text-input"
-              type="number"
-              inputMode="decimal"
-              min="0"
-              placeholder="e.g. 18"
-              value={heightM}
-              onInput={(e) => setHeightM((e.target as HTMLInputElement).value)}
-            />
-          </div>
-        </div>
-
-        <div class="field-row">
-          <div class="field">
-            <label for="tree-health">Health</label>
-            <select
-              id="tree-health"
-              class="select-input"
-              value={health}
-              onChange={(e) => setHealth((e.target as HTMLSelectElement).value)}
-            >
-              <option value="excellent">Excellent</option>
-              <option value="good">Good</option>
-              <option value="fair">Fair</option>
-              <option value="poor">Poor</option>
-              <option value="dead">Dead / Snag</option>
-            </select>
-          </div>
-          <div class="field" style="justify-content:flex-end">
-            <label style="display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer">
+        {showDetails && (
+          <>
+            <div class="field">
+              <label for="tree-tags">Tags (comma separated)</label>
               <input
-                type="checkbox"
-                checked={fruiting}
-                onChange={(e) => setFruiting((e.target as HTMLInputElement).checked)}
+                id="tree-tags"
+                class="text-input"
+                placeholder="heritage, shade, fruiting"
+                value={tagsRaw}
+                onInput={(e) => setTagsRaw((e.target as HTMLInputElement).value)}
               />
-              Currently fruiting
-            </label>
-          </div>
-        </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="tree-dbh">Trunk DBH (cm)</label>
+                <input
+                  id="tree-dbh"
+                  class="text-input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  placeholder="e.g. 120"
+                  value={dbhCm}
+                  onInput={(e) => setDbhCm((e.target as HTMLInputElement).value)}
+                />
+              </div>
+              <div class="field">
+                <label for="tree-height">Height (m)</label>
+                <input
+                  id="tree-height"
+                  class="text-input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  placeholder="e.g. 18"
+                  value={heightM}
+                  onInput={(e) => setHeightM((e.target as HTMLInputElement).value)}
+                />
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="tree-health">Health</label>
+                <select
+                  id="tree-health"
+                  class="select-input"
+                  value={health}
+                  onChange={(e) => setHealth((e.target as HTMLSelectElement).value)}
+                >
+                  <option value="excellent">Excellent</option>
+                  <option value="good">Good</option>
+                  <option value="fair">Fair</option>
+                  <option value="poor">Poor</option>
+                  <option value="dead">Dead / Snag</option>
+                </select>
+              </div>
+              <div class="field" style="justify-content:flex-end">
+                <label style="display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer">
+                  <input
+                    type="checkbox"
+                    checked={fruiting}
+                    onChange={(e) => setFruiting((e.target as HTMLInputElement).checked)}
+                  />
+                  Currently fruiting
+                </label>
+              </div>
+            </div>
+          </>
+        )}
 
       </form>
 

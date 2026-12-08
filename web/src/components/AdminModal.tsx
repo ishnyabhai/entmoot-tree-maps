@@ -9,6 +9,7 @@ import {
 } from '../lib/api';
 import { shortKey, signRawMessage, type LocalIdentity } from '../lib/identity';
 import type { AdminOverview, ModerationQueueItem } from '../lib/types';
+import { IconClose, IconLock } from './Icons';
 
 interface AdminModalProps {
   identity: LocalIdentity;
@@ -128,7 +129,7 @@ export function AdminModal({ identity, onModerationChanged, onClose }: AdminModa
             <div class="sheet-subtitle">Signed pubkey auth · zero passwords</div>
           </div>
           <button class="icon-btn" type="button" aria-label="Close" onClick={onClose}>
-            ✕
+            <IconClose size={16} />
           </button>
         </div>
 
@@ -143,7 +144,8 @@ export function AdminModal({ identity, onModerationChanged, onClose }: AdminModa
               <code>ENTMOOT_ADMIN_PUBKEYS</code> on the server.
             </p>
             <button type="button" class="btn-primary" onClick={handleUnlock} disabled={busy}>
-              {busy ? 'Signing challenge…' : '🔐 Unlock Admin With Device Key'}
+              <IconLock size={15} />
+              <span>{busy ? 'Signing challenge…' : 'Unlock Admin With Device Key'}</span>
             </button>
           </div>
         ) : (
@@ -289,7 +291,7 @@ export function AdminModal({ identity, onModerationChanged, onClose }: AdminModa
                 {saitoOptions && (
                   <div class="field">
                     <label>Saito Node Options (read-only, private key redacted)</label>
-                    <pre style="margin:0; padding:10px; border-radius:10px; background:var(--surface-muted); font-size:11px; overflow:auto; max-height:180px">
+                    <pre style="margin:0; padding:10px; border-radius:10px; background:var(--paper-muted); font-size:11px; overflow:auto; max-height:180px">
                       {JSON.stringify(saitoOptions, null, 2)}
                     </pre>
                   </div>

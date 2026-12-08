@@ -170,12 +170,12 @@ export function TreeMap({ geojson, onViewportChange, onSelectTree, mapRef }: Tre
             'match',
             ['get', 'visibility'],
             'private_e2e',
-            '#6d28d9',
+            '#5b4696',
             'nft_gated',
-            '#b45309',
+            '#9c5a1a',
             'curated',
-            '#0f766e',
-            '#2d6a4f'
+            '#1d6f67',
+            '#2f5c45'
           ],
           'circle-stroke-width': 2.5,
           'circle-stroke-color': '#ffffff'

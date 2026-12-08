@@ -9,6 +9,7 @@ import {
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta, LIST_VISIBILITY_META } from '../lib/list-meta';
 import type { ListMemberEntry, TreeListInfo } from '../lib/types';
+import { IconClose, IconLock, IconPlus, ListVisibilityIcon } from './Icons';
 
 interface ListsModalProps {
   identity: LocalIdentity;
@@ -298,7 +299,7 @@ export function ListsModal({
             <div class="sheet-subtitle">Switch map layers or create a private list</div>
           </div>
           <button class="icon-btn" type="button" aria-label="Close" onClick={onClose}>
-            ✕
+            <IconClose size={16} />
           </button>
         </div>
 
@@ -315,7 +316,8 @@ export function ListsModal({
             class={`chip-btn${tab === 'create' ? ' active' : ''}`}
             onClick={() => setTab('create')}
           >
-            ＋ New List
+            <IconPlus size={14} />
+            <span>New List</span>
           </button>
           {managingList && (
             <button
@@ -341,7 +343,7 @@ export function ListsModal({
                 <div
                   key={l.list_id}
                   class="tree-card"
-                  style={`flex-direction:column; gap:6px; border-color:${isSelected ? meta.pinColor : 'var(--border)'}; background:${isSelected ? '#f6fbf7' : '#fff'}`}
+                  style={`flex-direction:column; gap:6px; border-color:${isSelected ? meta.pinColor : 'var(--hairline)'}; background:${isSelected ? meta.badgeBg : '#fff'}`}
                 >
                   <div style="display:flex; justify-content:space-between; align-items:center; gap:8px">
                     <button
@@ -352,11 +354,14 @@ export function ListsModal({
                         onClose();
                       }}
                     >
-                      <div style="font-weight:700; font-size:15px">
-                        {meta.icon} {l.name}{' '}
-                        <span style="font-weight:500; color:var(--ink-400)">({l.tree_count})</span>
+                      <div style="display:flex; align-items:center; gap:7px; font-weight:600; font-size:15px">
+                        <span style={`display:inline-flex; color:${meta.pinColor}`}>
+                          <ListVisibilityIcon visibility={l.visibility} size={15} />
+                        </span>
+                        <span>{l.name}</span>
+                        <span style="font-weight:400; color:var(--ink-400)">({l.tree_count})</span>
                       </div>
-                      <div style="font-size:12px; color:var(--ink-600); margin-top:2px">
+                      <div style="font-size:12px; color:var(--ink-600); margin-top:3px">
                         {l.description || meta.summary}
                       </div>
                     </button>
@@ -372,7 +377,7 @@ export function ListsModal({
                     <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--ink-600)">
                       <span>
                         {(l.members || []).length} member{(l.members || []).length === 1 ? '' : 's'} ·
-                        Zero-knowledge encrypted
+                        Encrypted on device
                       </span>
                       <button
                         type="button"
@@ -389,8 +394,9 @@ export function ListsModal({
                   )}
 
                   {l.visibility === 'nft_gated' && l.has_access === false && (
-                    <div style="font-size:12px; color:#92400e">
-                      🔒 Pass required — acquire a transferable Club pass NFT to unlock.
+                    <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:#6b3c0f">
+                      <IconLock size={13} />
+                      <span>Pass required — hold a Club pass NFT to unlock.</span>
                     </div>
                   )}
                 </div>
@@ -412,13 +418,16 @@ export function ListsModal({
                       key={v}
                       type="button"
                       class="tree-card"
-                      style={`flex-direction:column; gap:3px; padding:10px 12px; border-color:${active ? m.pinColor : 'var(--border)'}; background:${active ? m.badgeBg : '#fff'}`}
+                      style={`flex-direction:column; gap:4px; padding:11px 13px; border-color:${active ? m.pinColor : 'var(--hairline)'}; background:${active ? m.badgeBg : '#fff'}`}
                       onClick={() => setVisibility(v)}
                     >
-                      <div style="font-weight:700; font-size:14px">
-                        {m.icon} {m.label}
+                      <div style="display:flex; align-items:center; gap:7px; font-weight:600; font-size:14px">
+                        <span style={`display:inline-flex; color:${m.pinColor}`}>
+                          <ListVisibilityIcon visibility={v} size={15} />
+                        </span>
+                        <span>{m.label}</span>
                       </div>
-                      <div style="font-size:12px; color:var(--ink-600); line-height:1.35">
+                      <div style="font-size:12px; color:var(--ink-600); line-height:1.4">
                         {m.summary}
                       </div>
                     </button>
@@ -497,8 +506,11 @@ export function ListsModal({
         {tab === 'manage' && managingList && (
           <div style="display:flex; flex-direction:column; gap:12px">
             <div class="info-box">
-              <strong>
-                🔒 {managingList.name} · Key Epoch v{managingList.key_epoch || 1}
+              <strong style="display:flex; align-items:center; gap:6px">
+                <IconLock size={13} />
+                <span>
+                  {managingList.name} · Key Epoch v{managingList.key_epoch || 1}
+                </span>
               </strong>
               Coordinates, notes, and photos stay encrypted on your device. Removing someone rotates
               the key so they cannot read any newly added trees.

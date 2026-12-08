@@ -4,6 +4,7 @@ import { decryptMediaBytes, type ListKeyring } from '../lib/crypto-e2e';
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta } from '../lib/list-meta';
 import type { TreeRecord } from '../lib/types';
+import { IconChevron, IconClose, ListVisibilityIcon } from './Icons';
 
 interface TreeDetailSheetProps {
   tree: TreeRecord;
@@ -28,6 +29,7 @@ export function TreeDetailSheet({
 }: TreeDetailSheetProps) {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
   const [decryptedUrls, setDecryptedUrls] = useState<Record<string, string>>({});
 
   const listMeta = getListMeta(tree.visibility);
@@ -111,7 +113,7 @@ export function TreeDetailSheet({
           {tree.species_scientific && <div class="sheet-subtitle">{tree.species_scientific}</div>}
         </div>
         <button class="icon-btn" type="button" aria-label="Close details" onClick={onClose}>
-          ✕
+          <IconClose size={16} />
         </button>
       </div>
 
@@ -121,7 +123,8 @@ export function TreeDetailSheet({
             class="tag-pill"
             style={`align-self:flex-start; background:${listMeta.badgeBg}; color:${listMeta.badgeColor}`}
           >
-            {listMeta.icon} {listMeta.shortBadge}
+            <ListVisibilityIcon visibility={tree.visibility} size={13} />
+            <span>{listMeta.shortBadge}</span>
           </span>
         )}
         {error && <div class="error-banner">{error}</div>}
@@ -155,45 +158,53 @@ export function TreeDetailSheet({
           </div>
         )}
 
-        <div class="info-grid">
-          <button
-            type="button"
-            class="info-box"
-            style="text-align:left"
-            onClick={() => onFilterAuthor(tree.author_handle ? `@${tree.author_handle}` : tree.original_author)}
-          >
-            <strong>Mapped By</strong>
-            {authorLabel}
-          </button>
+        <div class="kv-list">
+          <div class="kv-row">
+            <span class="kv-label">Mapped by</span>
+            <button
+              type="button"
+              class="kv-value"
+              style="color:var(--forest-700); text-decoration:underline; text-underline-offset:3px"
+              onClick={() =>
+                onFilterAuthor(tree.author_handle ? `@${tree.author_handle}` : tree.original_author)
+              }
+            >
+              {authorLabel}
+            </button>
+          </div>
           {tree.species_common && (
-            <div class="info-box">
-              <strong>Species</strong>
-              {tree.species_common}
+            <div class="kv-row">
+              <span class="kv-label">Species</span>
+              <span class="kv-value">{tree.species_common}</span>
             </div>
           )}
           {tree.lat != null && tree.lng != null && (
-            <div class="info-box">
-              <strong>Coordinates</strong>
-              {tree.lat.toFixed(5)}, {tree.lng.toFixed(5)}
+            <div class="kv-row">
+              <span class="kv-label">Coordinates</span>
+              <span class="kv-value">
+                {tree.lat.toFixed(5)}, {tree.lng.toFixed(5)}
+              </span>
             </div>
           )}
           {attrs.health && (
-            <div class="info-box">
-              <strong>Health</strong>
-              {String(attrs.health)}
-              {attrs.fruiting ? ' · Fruiting' : ''}
+            <div class="kv-row">
+              <span class="kv-label">Condition</span>
+              <span class="kv-value" style="text-transform:capitalize">
+                {String(attrs.health)}
+                {attrs.fruiting ? ' · Fruiting' : ''}
+              </span>
             </div>
           )}
           {attrs.dbh_cm != null && (
-            <div class="info-box">
-              <strong>Trunk DBH</strong>
-              {String(attrs.dbh_cm)} cm
+            <div class="kv-row">
+              <span class="kv-label">Trunk DBH</span>
+              <span class="kv-value">{String(attrs.dbh_cm)} cm</span>
             </div>
           )}
           {attrs.height_m != null && (
-            <div class="info-box">
-              <strong>Height</strong>
-              {String(attrs.height_m)} m
+            <div class="kv-row">
+              <span class="kv-label">Height</span>
+              <span class="kv-value">{String(attrs.height_m)} m</span>
             </div>
           )}
         </div>
@@ -210,21 +221,35 @@ export function TreeDetailSheet({
         )}
 
         {tree.revisions && tree.revisions.length > 0 && (
-          <div class="field">
-            <label>On-Chain Revision History ({tree.revisions.length})</label>
-            <div style="display:flex; flex-direction:column; gap:6px">
-              {tree.revisions.map((r) => (
-                <div key={r.rev} class="rev-item">
-                  <span>
-                    v{r.rev} · {r.request === 'tree_delete' ? 'deleted' : 'saved'}
-                  </span>
-                  <span>
-                    {new Date(r.ts).toLocaleDateString()}
-                    {r.tx_sig ? ` · tx ${r.tx_sig.slice(0, 8)}` : ''}
-                  </span>
-                </div>
-              ))}
-            </div>
+          <div>
+            <button
+              type="button"
+              class="disclosure-btn"
+              aria-expanded={showHistory}
+              onClick={() => setShowHistory((v) => !v)}
+            >
+              <span>On-chain history ({tree.revisions.length})</span>
+              <span
+                style={`display:inline-flex; transition:transform 0.15s ease; transform:rotate(${showHistory ? '180deg' : '0deg'})`}
+              >
+                <IconChevron size={15} />
+              </span>
+            </button>
+            {showHistory && (
+              <div style="display:flex; flex-direction:column">
+                {tree.revisions.map((r) => (
+                  <div key={r.rev} class="rev-item">
+                    <span>
+                      v{r.rev} · {r.request === 'tree_delete' ? 'deleted' : 'saved'}
+                    </span>
+                    <span>
+                      {new Date(r.ts).toLocaleDateString()}
+                      {r.tx_sig ? ` · ${r.tx_sig.slice(0, 8)}` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>

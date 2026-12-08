@@ -1,6 +1,13 @@
 import { useState } from 'preact/hooks';
 import { getListMeta } from '../lib/list-meta';
 import type { QueryFilters, SortMode, TreeListInfo } from '../lib/types';
+import {
+  IconClose,
+  IconSearch,
+  IconSliders,
+  IconUser,
+  ListVisibilityIcon
+} from './Icons';
 
 interface SearchBarProps {
   filters: QueryFilters;
@@ -39,11 +46,13 @@ export function SearchBar({
   return (
     <div class="top-bar">
       <div class="search-pill">
-        <span class="brand-mark" aria-hidden="true">E</span>
+        <span class="search-lead">
+          <IconSearch size={17} />
+        </span>
         <input
           class="search-input"
           type="search"
-          placeholder="Search trees, species, @author…"
+          placeholder="Search trees or species…"
           value={filters.q}
           onInput={(e) => update({ q: (e.target as HTMLInputElement).value })}
           aria-label="Search trees"
@@ -55,49 +64,40 @@ export function SearchBar({
             aria-label="Clear search"
             onClick={() => update({ q: '' })}
           >
-            ✕
+            <IconClose size={15} />
           </button>
         )}
         <button
-          class={`icon-btn${trayOpen || activeFilterCount > 0 ? ' active' : ''}`}
+          class={`icon-btn${trayOpen ? ' active' : ''}`}
           type="button"
           aria-label="Filters and sorting"
+          title="Filter & sort"
           onClick={() => setTrayOpen((v) => !v)}
         >
-          <span>Filter</span>
-          {activeFilterCount > 0 && <span class="badge-dot">{activeFilterCount}</span>}
+          <IconSliders size={17} />
+          {activeFilterCount > 0 && <span class="dot-indicator" aria-hidden="true" />}
         </button>
         <button
           class="icon-btn"
           type="button"
-          aria-label="Tree lists"
-          title="Switch or create tree lists"
-          onClick={onOpenLists}
-        >
-          {activeMeta.icon}
-        </button>
-        <button
-          class="icon-btn"
-          type="button"
-          aria-label="Device identity and backup"
-          title="Your device key & backup"
+          aria-label="Your profile and device key"
+          title="Profile & device key"
           onClick={onOpenIdentity}
         >
-          🔑
+          <IconUser size={17} />
         </button>
       </div>
 
       {activeList && activeList.list_id !== 'public' && (
         <button
           type="button"
-          class="chip-btn"
-          style={`align-self:flex-start; background:${activeMeta.badgeBg}; color:${activeMeta.badgeColor}; border-color:${activeMeta.pinColor}; box-shadow:var(--shadow-sm)`}
+          class="list-context-pill"
+          style={`background:${activeMeta.badgeBg}; color:${activeMeta.badgeColor}`}
           onClick={onOpenLists}
         >
-          <strong>
-            {activeMeta.icon} {activeList.name}
-          </strong>
-          <span style="opacity:0.8">· {activeMeta.shortBadge}</span>
+          <ListVisibilityIcon visibility={activeList.visibility} size={14} />
+          <span>{activeList.name}</span>
+          <span style="opacity:0.72">· {activeMeta.shortBadge}</span>
         </button>
       )}
 
@@ -116,6 +116,18 @@ export function SearchBar({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            class="chip-btn"
+            onClick={() => {
+              setTrayOpen(false);
+              onOpenLists();
+            }}
+          >
+            <ListVisibilityIcon visibility={activeList?.visibility} size={14} />
+            <span>Manage Lists</span>
+          </button>
 
           <select
             class="chip-select"
@@ -156,7 +168,8 @@ export function SearchBar({
               class="chip-btn chip-clear"
               onClick={() => update({ author: '' })}
             >
-              Author: {filters.author.slice(0, 10)}… ✕
+              <span>Author: {filters.author.slice(0, 10)}…</span>
+              <IconClose size={12} />
             </button>
           )}
 
@@ -166,7 +179,8 @@ export function SearchBar({
               class="chip-btn chip-clear"
               onClick={() => update({ tag: '' })}
             >
-              #{filters.tag} ✕
+              <span>#{filters.tag}</span>
+              <IconClose size={12} />
             </button>
           )}
 

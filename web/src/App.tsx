@@ -26,6 +26,7 @@ import type {
 import { AddTreeSheet } from './components/AddTreeSheet';
 import { AdminModal } from './components/AdminModal';
 import { DirectorySheet } from './components/DirectorySheet';
+import { IconCrosshair, IconLayers, IconPlus } from './components/Icons';
 import { IdentityModal } from './components/IdentityModal';
 import { ListsModal } from './components/ListsModal';
 import { SearchBar } from './components/SearchBar';
@@ -493,7 +494,8 @@ export function App() {
                 onClick={() => requestHighAccuracyGps(18)}
                 title="Re-center on GPS"
               >
-                {locating ? 'GPS…' : '◎ GPS'}
+                <IconCrosshair size={16} />
+                <span>{locating ? 'Locating…' : 'GPS'}</span>
               </button>
               <button
                 type="button"
@@ -504,7 +506,7 @@ export function App() {
                   setMode({ kind: 'form', coords: c, editingTree: mode.editingTree });
                 }}
               >
-                Place Tree Here
+                Place Here
               </button>
             </div>
           </div>
@@ -512,28 +514,34 @@ export function App() {
       )}
 
       {mode.kind === 'browse' && (
-        <div class="map-controls">
+        <div class="bottom-dock">
           <button
             type="button"
-            class="fab-secondary"
-            aria-label="Center on my location"
-            onClick={() => requestHighAccuracyGps(16)}
-          >
-            {locating ? 'Locating…' : '◎'}
-          </button>
-          <button
-            type="button"
-            class="fab-secondary"
+            class="dock-pill"
             onClick={() => {
               setMode({ kind: 'directory' });
               refreshDirectory(filters);
             }}
           >
-            ☰ List
+            <IconLayers size={16} />
+            <span>{activeList && activeList.list_id !== 'public' ? activeList.name : 'Trees'}</span>
           </button>
-          <button type="button" class="fab-primary" onClick={startAddTree}>
-            ＋ Add Tree
-          </button>
+
+          <div class="dock-right">
+            <button
+              type="button"
+              class="dock-circle"
+              aria-label="Center on my location"
+              title="Center on my location"
+              onClick={() => requestHighAccuracyGps(16)}
+            >
+              <IconCrosshair size={18} />
+            </button>
+            <button type="button" class="dock-add" onClick={startAddTree}>
+              <IconPlus size={17} />
+              <span>Add</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -542,6 +550,8 @@ export function App() {
           items={directoryItems}
           total={directoryTotal}
           loading={directoryLoading}
+          activeList={activeList}
+          onOpenLists={() => setListsOpen(true)}
           onSelect={(tree) => openTreeDetail(tree.tree_id)}
           onClose={() => setMode({ kind: 'browse' })}
         />

@@ -21,6 +21,7 @@ import {
   restoreFromPasskeyBackup
 } from '../lib/passkey';
 import type { UserProfile } from '../lib/types';
+import { IconChevron, IconClose, IconLock, IconShield } from './Icons';
 
 interface IdentityModalProps {
   identity: LocalIdentity;
@@ -49,6 +50,7 @@ export function IdentityModal({
   const [claiming, setClaiming] = useState(false);
 
   const [passphrase, setPassphrase] = useState('');
+  const [showBackup, setShowBackup] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -225,7 +227,7 @@ export function IdentityModal({
             </div>
           </div>
           <button class="icon-btn" type="button" aria-label="Close" onClick={onClose}>
-            ✕
+            <IconClose size={16} />
           </button>
         </div>
 
@@ -243,7 +245,7 @@ export function IdentityModal({
             />
             <input
               class="text-input"
-              placeholder="Display name (optional)"
+              placeholder="Display name"
               value={displayName}
               onInput={(e) => setDisplayName((e.target as HTMLInputElement).value)}
             />
@@ -290,44 +292,71 @@ export function IdentityModal({
                 onOpenAdmin();
               }}
             >
-              🛡 Admin
+              <IconShield size={15} />
+              <span>Admin</span>
             </button>
           )}
         </div>
 
-        {webAuthnSupported && (
-          <div style="display:flex; gap:8px">
-            <button type="button" class="btn-secondary btn-grow" onClick={handlePasskeySave}>
-              🔒 Back Up With Passkey
-            </button>
-            {hasPasskeyBackup && (
-              <button type="button" class="btn-secondary" onClick={handlePasskeyRestore}>
-                Unlock Passkey
-              </button>
-            )}
-          </div>
-        )}
-
-        <div class="field">
-          <label for="backup-pass">Encrypted Keyfile Backup (Fallback)</label>
-          <input
-            id="backup-pass"
-            class="text-input"
-            type="password"
-            placeholder="Passphrase to lock/unlock keyfile"
-            value={passphrase}
-            onInput={(e) => setPassphrase((e.target as HTMLInputElement).value)}
-          />
-        </div>
-
-        <div style="display:flex; gap:8px">
-          <button type="button" class="btn-secondary btn-grow" onClick={handleExport}>
-            Download Keyfile
+        <div>
+          <button
+            type="button"
+            class="disclosure-btn"
+            aria-expanded={showBackup}
+            onClick={() => setShowBackup((v) => !v)}
+          >
+            <span>Backup &amp; key recovery</span>
+            <span
+              style={`display:inline-flex; transition:transform 0.15s ease; transform:rotate(${showBackup ? '180deg' : '0deg'})`}
+            >
+              <IconChevron size={15} />
+            </span>
           </button>
-          <label class="btn-secondary" style="cursor:pointer">
-            Restore
-            <input type="file" accept="application/json,.json" style="display:none" onChange={handleImport} />
-          </label>
+
+          {showBackup && (
+            <div style="display:flex; flex-direction:column; gap:10px; padding-top:8px">
+              {webAuthnSupported && (
+                <div style="display:flex; gap:8px">
+                  <button type="button" class="btn-secondary btn-grow" onClick={handlePasskeySave}>
+                    <IconLock size={15} />
+                    <span>Back Up With Passkey</span>
+                  </button>
+                  {hasPasskeyBackup && (
+                    <button type="button" class="btn-secondary" onClick={handlePasskeyRestore}>
+                      Unlock
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div class="field">
+                <label for="backup-pass">Encrypted Keyfile (Fallback)</label>
+                <input
+                  id="backup-pass"
+                  class="text-input"
+                  type="password"
+                  placeholder="Passphrase to lock/unlock keyfile"
+                  value={passphrase}
+                  onInput={(e) => setPassphrase((e.target as HTMLInputElement).value)}
+                />
+              </div>
+
+              <div style="display:flex; gap:8px">
+                <button type="button" class="btn-secondary btn-grow" onClick={handleExport}>
+                  Download Keyfile
+                </button>
+                <label class="btn-secondary" style="cursor:pointer">
+                  Restore
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    style="display:none"
+                    onChange={handleImport}
+                  />
+                </label>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>
