@@ -78,12 +78,15 @@ function mountEntmootRoutes(mod, expressapp, express) {
   router.get('/health', async (_req, res) => {
     try {
       const publicKey = await mod.app.wallet.getPublicKey();
+      const mainchainPeers = await mod.getConnectedPeerCount();
       const mem = process.memoryUsage();
       res.json({
         ok: true,
         module: mod.name,
         schemaVersion: 1,
         nodePublicKey: publicKey,
+        mainchainPeers,
+        mainchainRequired: process.env.ENTMOOT_MAINCHAIN_REQUIRED === '1',
         stats: mod.db.getStats(),
         rssMb: Math.round(mem.rss / (1024 * 1024))
       });
@@ -468,6 +471,15 @@ function mountEntmootRoutes(mod, expressapp, express) {
         return res.status(401).json({ ok: false, error: 'invalid secp256k1 signature over canonical data' });
       }
 
+      // 4b. When ENTMOOT_MAINCHAIN_REQUIRED=1, require live Saito peers before accepting writes
+      const mainchainPeers = await mod.getConnectedPeerCount();
+      if (process.env.ENTMOOT_MAINCHAIN_REQUIRED === '1' && mainchainPeers === 0) {
+        return res.status(503).json({
+          ok: false,
+          error: 'Saito mainchain peers unavailable — retry once node connects to the network'
+        });
+      }
+
       // 5. Build & sign Saito L1 transaction first (before network broadcast)
       const saitoTx = await mod.buildSignedSaitoTx(envelope);
       const txSig = saitoTx.signature || null;
@@ -486,7 +498,8 @@ function mountEntmootRoutes(mod, expressapp, express) {
       return res.status(201).json({
         ok: true,
         ...applied,
-        tx_sig: txSig
+        tx_sig: txSig,
+        mainchain_peers: mainchainPeers
       });
     } catch (err) {
       console.error('[Entmoot] POST /tx failed:', err);

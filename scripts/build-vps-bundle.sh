@@ -38,6 +38,8 @@ echo "==> Installing single-module Entmoot backend and locked config..."
 cp -R "$ROOT_DIR/mod/entmoot" "$OUT_DIR/saito-node/mods/entmoot"
 rm -rf "$OUT_DIR/saito-node/mods/entmoot/test"
 cp "$ROOT_DIR/config/modules.config.js" "$OUT_DIR/saito-node/config/modules.config.js"
+cp "$ROOT_DIR/config/options.mainnet.conf" "$OUT_DIR/saito-node/config/options"
+cp "$ROOT_DIR/config/options.mainnet.conf" "$OUT_DIR/saito-node/config/options.mainnet.conf"
 cp "$ROOT_DIR/config/options.local.conf" "$OUT_DIR/saito-node/config/options.local.conf"
 
 cp "$ROOT_DIR/scripts/sync-peer.cjs" "$OUT_DIR/scripts/sync-peer.cjs"

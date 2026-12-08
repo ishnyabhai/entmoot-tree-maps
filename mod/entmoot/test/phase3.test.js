@@ -760,3 +760,35 @@ test('sync-peer: hydrates verified lists, profiles, trees, and photos while reje
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('mainchain confirmation: upgrades optimistic revision with Saito block height on onConfirmation', () => {
+  const db = new EntmootDatabase(':memory:');
+  const author = generateKeypair();
+  const treeId = '0194f1c2-aaaa-7000-8000-000000000001';
+  const env = signedEnvelope(
+    'tree_upsert',
+    {
+      v: 1,
+      tree_id: treeId,
+      rev: 1,
+      prev_sig: null,
+      list_id: 'public',
+      author_pubkey: author.publicKey,
+      ts: 1765148400000,
+      visibility: 'public',
+      payload: { lat: 37.76, lng: -122.44, name: 'Mainchain Redwood' }
+    },
+    author.privateKey
+  );
+
+  // 1. Optimistic local insert on POST /tx (before block confirmation)
+  const optimistic = db.applyTreeUpsert(env, 'saito_tx_sig_1', null);
+  assert.equal(optimistic.status, 'created');
+  assert.equal(db.getTreeById(treeId).revisions[0].confirmed_block, null);
+
+  // 2. Same TX arrives via onConfirmation(blk, tx, 0) from Saito mainchain
+  const confirmed = db.applyTreeUpsert(env, 'saito_tx_sig_1', 42001);
+  assert.equal(confirmed.status, 'duplicate');
+  assert.equal(db.getTreeById(treeId).revisions[0].confirmed_block, 42001);
+  db.close();
+});

@@ -133,17 +133,18 @@ class EntmootDatabase {
       CREATE INDEX IF NOT EXISTS idx_trees_name ON trees(name);
 
       CREATE TABLE IF NOT EXISTS tree_revisions (
-        id            INTEGER PRIMARY KEY AUTOINCREMENT,
-        tree_id       TEXT NOT NULL,
-        rev           INTEGER NOT NULL,
-        request       TEXT NOT NULL,
-        sig           TEXT NOT NULL,
-        prev_sig      TEXT,
-        author_pubkey TEXT NOT NULL,
-        envelope_json TEXT NOT NULL,
-        tx_sig        TEXT,
-        ts            INTEGER NOT NULL,
-        indexed_at    INTEGER NOT NULL,
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        tree_id         TEXT NOT NULL,
+        rev             INTEGER NOT NULL,
+        request         TEXT NOT NULL,
+        sig             TEXT NOT NULL,
+        prev_sig        TEXT,
+        author_pubkey   TEXT NOT NULL,
+        envelope_json   TEXT NOT NULL,
+        tx_sig          TEXT,
+        confirmed_block INTEGER,
+        ts              INTEGER NOT NULL,
+        indexed_at      INTEGER NOT NULL,
         UNIQUE(tree_id, rev)
       );
 
@@ -172,7 +173,8 @@ class EntmootDatabase {
     // Safe column migrations for databases created prior to signed envelope export
     for (const stmt of [
       'ALTER TABLE lists ADD COLUMN envelope_json TEXT',
-      'ALTER TABLE profiles ADD COLUMN envelope_json TEXT'
+      'ALTER TABLE profiles ADD COLUMN envelope_json TEXT',
+      'ALTER TABLE tree_revisions ADD COLUMN confirmed_block INTEGER'
     ]) {
       try {
         this.db.exec(stmt);
@@ -306,19 +308,39 @@ class EntmootDatabase {
   /**
    * Apply a validated & signature-verified tree_upsert envelope.
    */
-  applyTreeUpsert(envelope, txSig = null) {
+  applyTreeUpsert(envelope, txSig = null, confirmedBlock = null) {
     const data = envelope.data;
     const isPrivate = data.visibility === 'private_e2e';
     const payload = data.payload;
     const payloadJson = JSON.stringify(payload);
     const now = Date.now();
+    const blockNum =
+      confirmedBlock != null && Number.isFinite(Number(confirmedBlock))
+        ? Number(confirmedBlock)
+        : null;
 
     return this._runInTx(() => {
       const existing = this.db.prepare('SELECT * FROM trees WHERE tree_id = ?').get(data.tree_id);
 
-      // Idempotent duplicate check
+      // Idempotent duplicate check (upgrade confirmed_block when onConfirmation fires)
       if (existing && existing.rev === data.rev && existing.tip_sig === envelope.sig) {
-        return { ok: true, status: 'duplicate', tree_id: data.tree_id, rev: data.rev };
+        if (blockNum != null) {
+          this.db
+            .prepare(
+              `UPDATE tree_revisions
+               SET confirmed_block = COALESCE(confirmed_block, ?),
+                   tx_sig = COALESCE(tx_sig, ?)
+               WHERE tree_id = ? AND rev = ?`
+            )
+            .run(blockNum, txSig, data.tree_id, data.rev);
+        }
+        return {
+          ok: true,
+          status: 'duplicate',
+          tree_id: data.tree_id,
+          rev: data.rev,
+          confirmed_block: blockNum
+        };
       }
 
       if (data.rev === 1) {
@@ -437,8 +459,8 @@ class EntmootDatabase {
         .prepare(
           `INSERT INTO tree_revisions (
             tree_id, rev, request, sig, prev_sig, author_pubkey,
-            envelope_json, tx_sig, ts, indexed_at
-          ) VALUES (?, ?, 'tree_upsert', ?, ?, ?, ?, ?, ?, ?)`
+            envelope_json, tx_sig, confirmed_block, ts, indexed_at
+          ) VALUES (?, ?, 'tree_upsert', ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           data.tree_id,
@@ -448,20 +470,31 @@ class EntmootDatabase {
           data.author_pubkey,
           JSON.stringify(envelope),
           txSig,
+          blockNum,
           data.ts,
           now
         );
 
-      return { ok: true, status: existing ? 'updated' : 'created', tree_id: data.tree_id, rev: data.rev };
+      return {
+        ok: true,
+        status: existing ? 'updated' : 'created',
+        tree_id: data.tree_id,
+        rev: data.rev,
+        confirmed_block: blockNum
+      };
     });
   }
 
   /**
    * Apply a validated & signature-verified tree_delete tombstone.
    */
-  applyTreeDelete(envelope, txSig = null) {
+  applyTreeDelete(envelope, txSig = null, confirmedBlock = null) {
     const data = envelope.data;
     const now = Date.now();
+    const blockNum =
+      confirmedBlock != null && Number.isFinite(Number(confirmedBlock))
+        ? Number(confirmedBlock)
+        : null;
 
     return this._runInTx(() => {
       const existing = this.db.prepare('SELECT * FROM trees WHERE tree_id = ?').get(data.tree_id);
@@ -469,7 +502,23 @@ class EntmootDatabase {
         return { ok: false, error: 'cannot delete non-existent tree' };
       }
       if (existing.rev === data.rev && existing.tip_sig === envelope.sig) {
-        return { ok: true, status: 'duplicate', tree_id: data.tree_id, rev: data.rev };
+        if (blockNum != null) {
+          this.db
+            .prepare(
+              `UPDATE tree_revisions
+               SET confirmed_block = COALESCE(confirmed_block, ?),
+                   tx_sig = COALESCE(tx_sig, ?)
+               WHERE tree_id = ? AND rev = ?`
+            )
+            .run(blockNum, txSig, data.tree_id, data.rev);
+        }
+        return {
+          ok: true,
+          status: 'duplicate',
+          tree_id: data.tree_id,
+          rev: data.rev,
+          confirmed_block: blockNum
+        };
       }
       if (data.rev !== existing.rev + 1) {
         return { ok: false, error: `expected rev ${existing.rev + 1}, got ${data.rev}` };
@@ -492,8 +541,8 @@ class EntmootDatabase {
         .prepare(
           `INSERT INTO tree_revisions (
             tree_id, rev, request, sig, prev_sig, author_pubkey,
-            envelope_json, tx_sig, ts, indexed_at
-          ) VALUES (?, ?, 'tree_delete', ?, ?, ?, ?, ?, ?, ?)`
+            envelope_json, tx_sig, confirmed_block, ts, indexed_at
+          ) VALUES (?, ?, 'tree_delete', ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           data.tree_id,
@@ -503,11 +552,18 @@ class EntmootDatabase {
           data.author_pubkey,
           JSON.stringify(envelope),
           txSig,
+          blockNum,
           data.ts,
           now
         );
 
-      return { ok: true, status: 'deleted', tree_id: data.tree_id, rev: data.rev };
+      return {
+        ok: true,
+        status: 'deleted',
+        tree_id: data.tree_id,
+        rev: data.rev,
+        confirmed_block: blockNum
+      };
     });
   }
 
@@ -875,7 +931,7 @@ class EntmootDatabase {
 
     const revisions = this.db
       .prepare(
-        `SELECT rev, request, sig, prev_sig, author_pubkey, tx_sig, ts, indexed_at
+        `SELECT rev, request, sig, prev_sig, author_pubkey, tx_sig, confirmed_block, ts, indexed_at
          FROM tree_revisions WHERE tree_id = ? ORDER BY rev ASC`
       )
       .all(treeId);

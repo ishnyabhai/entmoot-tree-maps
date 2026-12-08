@@ -245,7 +245,11 @@ export function TreeDetailSheet({
                     </span>
                     <span>
                       {new Date(r.ts).toLocaleDateString()}
-                      {r.tx_sig ? ` · ${r.tx_sig.slice(0, 8)}` : ''}
+                      {r.confirmed_block != null
+                        ? ` · block #${r.confirmed_block}`
+                        : r.tx_sig
+                          ? ` · tx ${r.tx_sig.slice(0, 8)}`
+                          : ''}
                     </span>
                   </div>
                 ))}

@@ -35,6 +35,7 @@ export interface TreeRevision {
   prev_sig: string | null;
   author_pubkey: string;
   tx_sig: string | null;
+  confirmed_block?: number | null;
   ts: number;
   indexed_at: number;
 }

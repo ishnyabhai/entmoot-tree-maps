@@ -106,9 +106,28 @@ class Entmoot extends ModTemplate {
     );
   }
 
+  async getConnectedPeerCount() {
+    try {
+      const peers = await this.app.network.getPeers();
+      return Array.isArray(peers) ? peers.length : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   async buildSignedSaitoTx(envelope) {
     const ownPubkey = await this.app.wallet.getPublicKey();
-    const tx = await this.app.wallet.createUnsignedTransactionWithDefaultFee(ownPubkey, BigInt(0));
+    const explicitFee = process.env.ENTMOOT_TX_FEE_NOLAN
+      ? BigInt(process.env.ENTMOOT_TX_FEE_NOLAN)
+      : undefined;
+    const tx =
+      explicitFee !== undefined
+        ? await this.app.wallet.createUnsignedTransactionWithDefaultFee(
+            ownPubkey,
+            BigInt(0),
+            explicitFee
+          )
+        : await this.app.wallet.createUnsignedTransactionWithDefaultFee(ownPubkey, BigInt(0));
     tx.msg = envelope;
     await tx.sign();
     return tx;
@@ -118,11 +137,11 @@ class Entmoot extends ModTemplate {
     await this.app.network.propagateTransaction(tx);
   }
 
-  applyVerifiedEnvelope(envelope, txSig = null) {
+  applyVerifiedEnvelope(envelope, txSig = null, confirmedBlock = null) {
     let result;
     switch (envelope.request) {
       case REQUEST_TYPES.TREE_UPSERT:
-        result = this.db.applyTreeUpsert(envelope, txSig);
+        result = this.db.applyTreeUpsert(envelope, txSig, confirmedBlock);
         if (result.ok && result.status !== 'duplicate') {
           this.sse.publish(
             'tree_upsert',
@@ -130,7 +149,8 @@ class Entmoot extends ModTemplate {
               tree_id: envelope.data.tree_id,
               list_id: envelope.data.list_id,
               rev: envelope.data.rev,
-              status: result.status
+              status: result.status,
+              confirmed_block: confirmedBlock
             },
             envelope.data.list_id
           );
@@ -138,14 +158,15 @@ class Entmoot extends ModTemplate {
         return result;
 
       case REQUEST_TYPES.TREE_DELETE:
-        result = this.db.applyTreeDelete(envelope, txSig);
+        result = this.db.applyTreeDelete(envelope, txSig, confirmedBlock);
         if (result.ok && result.status !== 'duplicate') {
           this.sse.publish(
             'tree_delete',
             {
               tree_id: envelope.data.tree_id,
               list_id: envelope.data.list_id,
-              rev: envelope.data.rev
+              rev: envelope.data.rev,
+              confirmed_block: confirmedBlock
             },
             envelope.data.list_id
           );
@@ -224,12 +245,17 @@ class Entmoot extends ModTemplate {
       return;
     }
 
-    const applied = this.applyVerifiedEnvelope(txmsg, tx.signature || null);
+    const blockId = blk?.id != null ? Number(blk.id) : null;
+    const applied = this.applyVerifiedEnvelope(txmsg, tx.signature || null, blockId);
     if (!applied.ok) {
       console.warn(`[Entmoot] Rejected confirmed tx (${validated.request}): ${applied.error}`);
     } else if (applied.status !== 'duplicate') {
       console.info(
-        `[Entmoot] Indexed confirmed ${validated.request} (block=${blk?.id ?? '?'}, status=${applied.status})`
+        `[Entmoot] Indexed confirmed ${validated.request} (block=${blockId ?? '?'}, status=${applied.status})`
+      );
+    } else if (blockId != null) {
+      console.info(
+        `[Entmoot] Confirmed ${validated.request} on Saito mainchain block #${blockId}`
       );
     }
   }

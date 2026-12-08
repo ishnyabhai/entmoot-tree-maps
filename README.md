@@ -41,7 +41,8 @@ entmoot-tree-maps/
 │       └── styles/app.css    # Warm botanical glass theme & safe-area responsive bottom sheets
 ├── config/
 │   ├── modules.config.js     # Tracked single-module headless config (lite: [])
-│   └── options.local.conf    # Local standalone Saito node template
+│   ├── options.mainnet.conf  # Production Saito mainchain peer config (saito.io:443 full sync)
+│   └── options.local.conf    # Local standalone Saito node template for offline dev/tests
 ├── deploy/                   # $5 VPS production configs (Caddyfile, nginx.conf, systemd unit, env template, online backup.sh)
 ├── scripts/
 │   ├── setup.sh              # Clones/pins SaitoTech/saito, links mod/entmoot & configs
