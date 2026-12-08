@@ -16,6 +16,7 @@ Living handoff document capturing completed milestones, verified `SaitoTech/sait
 | **UI Polish (Zen Minimalism)** | Warm botanical paper theme (`#faf9f5` glass), monochrome SVG icons (`Icons.tsx`), airy bottom dock (`Trees` / GPS / `+ Add`), editorial serif titles, hairline metadata rows, progressive disclosure on forms/details/recovery; visually verified at `390×844` & `1280×800` | **Done** |
 | **Read/Write Separation** | Independent Read (`Everyone`, `Club Pass Holders`, `Invited Only`) vs Write (`Only Me`, `Approved Editors`, `Anyone who can view`) policies, `can_write` API flag, inline `Read-only` dock badge, unified Manage Access UI (`Reader` ↔ `Editor` toggle & allowlist editor management) | **Done** |
 | **Phase 4 (VPS Deploy & Swarm)** | Trustless peer hydration CLI (`scripts/sync-peer.cjs` with signed list/profile/tree envelope verification + SHA-256 photo mirroring), lean VPS bundle builder (`scripts/build-vps-bundle.sh`), `deploy/Caddyfile`, `deploy/nginx.conf`, `deploy/entmoot.service`, `deploy/entmoot.env.example`, online `deploy/backup.sh`, and `.github/workflows/ci.yml` | **Done** |
+| **Mainchain Hardening & Docs** | Production `config/options.mainnet.conf` (`saito.io:443` full sync), `ENTMOOT_MAINCHAIN_REQUIRED=1` & `ENTMOOT_TX_FEE_NOLAN`, `confirmed_block` tracking on `onConfirmation` + UI display, and `advice.md` Saito module design philosophy guide | **Done** |
 
 ---
 
@@ -96,3 +97,12 @@ Keep these verified facts in mind when modifying backend/NFT/crypto code:
 1. **Self-hosted PMTiles vector basemap escape hatch:** Only if OpenFreeMap ever throttles or offline field maps are needed.
 2. **Saito Vault / Store UI interoperability:** Optional if users later want to browse `entmoot-handle` / `entmoot-list` NFTs inside Saito's stock Vault UI.
 3. **Photo EXIF & offline queue sync:** Queue tree submissions in IndexedDB when completely offline in deep forest and auto-broadcast once signal returns.
+
+---
+
+## Quick Resume Checklist
+- **Run unit tests:** `node --test mod/entmoot/test/*.test.js` (`27/27` passing)
+- **Run full live Saito E2E:** `node scripts/verify-e2e.cjs` (ensure `:12101` is free first)
+- **Start local stack:** `NODE_OPTIONS="--max-old-space-size=512" npm --prefix saito/node start` + `npm --prefix web run dev`
+- **Build \$5 VPS bundle:** `./scripts/build-vps-bundle.sh` (`~8.1 MB` output in `dist/vps-bundle/`)
+- **Push to GitHub when ready:** `git push -u origin main`
