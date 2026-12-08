@@ -160,5 +160,6 @@ For automated daily zero-downtime backups (atomic SQLite `VACUUM INTO` snapshot 
 
 ## Documentation
 - **[On-Chain Schema (v1)](docs/schema.md)** — Canonical JSON, signing rules, and all 4 transaction payloads.
+- **[Saito Module Design Philosophy & Field Guide](advice.md)** — Practical advice, architecture patterns, and verified Saito gotchas for future builders & agents.
 - **[Engineering Progress Log](progress.md)** — Current milestone status, verified `SaitoTech/saito` findings, and next steps.
 - **[Architecture & Design Document](entmoot.pdf)** — Complete design rationale, storage/cost models, and deployment guide.
