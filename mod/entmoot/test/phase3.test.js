@@ -383,3 +383,245 @@ test('database: exportSyncBatch streams signed envelopes for new VPS swarm catch
   assert.ok(batch.cursor > 0);
   db.close();
 });
+
+test('read/write separation: Club Pass holders can read while separate allowlisted editors write', () => {
+  const db = new EntmootDatabase(':memory:');
+  const owner = generateKeypair();
+  const passReader = generateKeypair();
+  const approvedEditor = generateKeypair();
+  const listId = '0194f1c2-5555-7000-8000-000000000555';
+  const nftId = buildFallbackNftId('rw-club', NFT_TYPE_LIST);
+
+  db.upsertNftTracking({
+    nft_id: nftId,
+    nft_type: NFT_TYPE_LIST,
+    creator_pubkey: owner.publicKey,
+    owner_pubkey: passReader.publicKey,
+    quantity: '1',
+    deposit_nolan: '0'
+  });
+
+  const manifest = signedEnvelope(
+    'list_upsert',
+    {
+      v: 1,
+      list_id: listId,
+      rev: 1,
+      prev_sig: null,
+      owner_pubkey: owner.publicKey,
+      ts: 1765148400000,
+      visibility: 'nft_gated',
+      name: 'Arborist Field Notes',
+      description: 'Pass holders can view; approved arborists can write',
+      write_policy: { mode: 'allowlist', writers: [owner.publicKey, approvedEditor.publicKey] },
+      nft_gate: { type: NFT_TYPE_LIST, creator: owner.publicKey, nft_id: nftId }
+    },
+    owner.privateKey
+  );
+  assert.equal(db.applyListUpsert(manifest).status, 'created');
+
+  // Pass holder has read access (has_access=true) but NOT write access (can_write=false)
+  const readerView = db.listPublicLists(passReader.publicKey).find((l) => l.list_id === listId);
+  assert.equal(readerView.has_access, true);
+  assert.equal(readerView.can_write, false);
+
+  // Approved editor has write access (can_write=true)
+  const editorView = db.listPublicLists(approvedEditor.publicKey).find((l) => l.list_id === listId);
+  assert.equal(editorView.can_write, true);
+
+  // Pass holder cannot write a tree; approved editor can
+  const blocked = db.applyTreeUpsert(
+    signedEnvelope(
+      'tree_upsert',
+      {
+        v: 1,
+        tree_id: '0194f1c2-5555-7000-8000-000000000001',
+        rev: 1,
+        prev_sig: null,
+        list_id: listId,
+        author_pubkey: passReader.publicKey,
+        ts: 1765148410000,
+        visibility: 'nft_gated',
+        payload: { lat: 37.76, lng: -122.45, name: 'Unauthorized Club Tree' }
+      },
+      passReader.privateKey
+    )
+  );
+  assert.equal(blocked.ok, false);
+
+  const allowed = db.applyTreeUpsert(
+    signedEnvelope(
+      'tree_upsert',
+      {
+        v: 1,
+        tree_id: '0194f1c2-5555-7000-8000-000000000002',
+        rev: 1,
+        prev_sig: null,
+        list_id: listId,
+        author_pubkey: approvedEditor.publicKey,
+        ts: 1765148420000,
+        visibility: 'nft_gated',
+        payload: { lat: 37.76, lng: -122.45, name: 'Arborist Approved Tree' }
+      },
+      approvedEditor.privateKey
+    )
+  );
+  assert.equal(allowed.status, 'created');
+  db.close();
+});
+
+test('read/write separation: revoked private member loses edit rights, and public layer supports open writes', () => {
+  const db = new EntmootDatabase(':memory:');
+  const owner = generateKeypair();
+  const alice = generateKeypair();
+  const bob = generateKeypair();
+
+  // 1. Private list where Alice starts as editor, adds a tree, then is demoted to reader
+  const privId = '0194f1c2-6666-7000-8000-000000000666';
+  const m1 = signedEnvelope(
+    'list_upsert',
+    {
+      v: 1,
+      list_id: privId,
+      rev: 1,
+      prev_sig: null,
+      owner_pubkey: owner.publicKey,
+      ts: 1765148400000,
+      visibility: 'private_e2e',
+      name: 'Private Orchard',
+      description: null,
+      write_policy: { mode: 'allowlist', writers: [] },
+      key_epoch: 1,
+      members: [
+        { pubkey: owner.publicKey, role: 'owner', wrapped_key: 'b3duZXI=', iv: 'MTIzNDU2Nzg5MDEy' },
+        { pubkey: alice.publicKey, role: 'editor', wrapped_key: 'YWxpY2U=', iv: 'MTIzNDU2Nzg5MDEy' }
+      ]
+    },
+    owner.privateKey
+  );
+  assert.equal(db.applyListUpsert(m1).status, 'created');
+  assert.equal(db.listPublicLists(alice.publicKey).find((l) => l.list_id === privId).can_write, true);
+
+  const encPayload = {
+    alg: 'AES-256-GCM',
+    key_epoch: 1,
+    iv: 'MTIzNDU2Nzg5MDEy',
+    ciphertext: 'ZW5jcnlwdGVkX3RyZWVfZGF0YQ=='
+  };
+  const t1 = signedEnvelope(
+    'tree_upsert',
+    {
+      v: 1,
+      tree_id: '0194f1c2-6666-7000-8000-000000000001',
+      rev: 1,
+      prev_sig: null,
+      list_id: privId,
+      author_pubkey: alice.publicKey,
+      ts: 1765148410000,
+      visibility: 'private_e2e',
+      payload: encPayload
+    },
+    alice.privateKey
+  );
+  assert.equal(db.applyTreeUpsert(t1).status, 'created');
+
+  // Demote Alice to read-only (no key rotation required)
+  const m2 = signedEnvelope(
+    'list_upsert',
+    {
+      v: 1,
+      list_id: privId,
+      rev: 2,
+      prev_sig: m1.sig,
+      owner_pubkey: owner.publicKey,
+      ts: 1765148420000,
+      visibility: 'private_e2e',
+      name: 'Private Orchard',
+      description: null,
+      write_policy: { mode: 'allowlist', writers: [] },
+      key_epoch: 1,
+      members: [
+        { pubkey: owner.publicKey, role: 'owner', wrapped_key: 'b3duZXI=', iv: 'MTIzNDU2Nzg5MDEy' },
+        { pubkey: alice.publicKey, role: 'reader', wrapped_key: 'YWxpY2U=', iv: 'MTIzNDU2Nzg5MDEy' }
+      ]
+    },
+    owner.privateKey
+  );
+  assert.equal(db.applyListUpsert(m2).status, 'updated');
+  assert.equal(db.listPublicLists(alice.publicKey).find((l) => l.list_id === privId).can_write, false);
+
+  // Alice can no longer edit even her own earlier tree after demotion
+  const t2 = signedEnvelope(
+    'tree_upsert',
+    {
+      v: 1,
+      tree_id: '0194f1c2-6666-7000-8000-000000000001',
+      rev: 2,
+      prev_sig: t1.sig,
+      list_id: privId,
+      author_pubkey: alice.publicKey,
+      ts: 1765148430000,
+      visibility: 'private_e2e',
+      payload: encPayload
+    },
+    alice.privateKey
+  );
+  assert.equal(db.applyTreeUpsert(t2).ok, false);
+
+  // 2. Custom public layer with write_policy.mode = 'open' allows anyone to add, but not overwrite others
+  const openListId = '0194f1c2-7777-7000-8000-000000000777';
+  const openManifest = signedEnvelope(
+    'list_upsert',
+    {
+      v: 1,
+      list_id: openListId,
+      rev: 1,
+      prev_sig: null,
+      owner_pubkey: owner.publicKey,
+      ts: 1765148440000,
+      visibility: 'curated',
+      name: 'Community Fruit Trees',
+      description: 'Everyone can read and contribute',
+      write_policy: { mode: 'open', writers: [] }
+    },
+    owner.privateKey
+  );
+  assert.equal(db.applyListUpsert(openManifest).status, 'created');
+  assert.equal(db.listPublicLists(bob.publicKey).find((l) => l.list_id === openListId).can_write, true);
+
+  const bobTree = signedEnvelope(
+    'tree_upsert',
+    {
+      v: 1,
+      tree_id: '0194f1c2-7777-7000-8000-000000000001',
+      rev: 1,
+      prev_sig: null,
+      list_id: openListId,
+      author_pubkey: bob.publicKey,
+      ts: 1765148450000,
+      visibility: 'curated',
+      payload: { lat: 37.75, lng: -122.44, name: 'Public Plum Tree' }
+    },
+    bob.privateKey
+  );
+  assert.equal(db.applyTreeUpsert(bobTree).status, 'created');
+
+  // Alice cannot hijack Bob's tree on an open public layer
+  const hijack = signedEnvelope(
+    'tree_upsert',
+    {
+      v: 1,
+      tree_id: '0194f1c2-7777-7000-8000-000000000001',
+      rev: 2,
+      prev_sig: bobTree.sig,
+      list_id: openListId,
+      author_pubkey: alice.publicKey,
+      ts: 1765148460000,
+      visibility: 'curated',
+      payload: { lat: 37.75, lng: -122.44, name: 'Hijacked' }
+    },
+    alice.privateKey
+  );
+  assert.equal(db.applyTreeUpsert(hijack).ok, false);
+  db.close();
+});

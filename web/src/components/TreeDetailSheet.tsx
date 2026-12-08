@@ -10,6 +10,7 @@ interface TreeDetailSheetProps {
   tree: TreeRecord;
   identity: LocalIdentity;
   listKey: ListKeyring | null;
+  canEdit: boolean;
   onEdit: (tree: TreeRecord) => void;
   onDeleted: (treeId: string) => void;
   onFilterAuthor: (author: string) => void;
@@ -21,6 +22,7 @@ export function TreeDetailSheet({
   tree,
   identity,
   listKey,
+  canEdit,
   onEdit,
   onDeleted,
   onFilterAuthor,
@@ -62,7 +64,6 @@ export function TreeDetailSheet({
     };
   }, [tree.tree_id, tree.visibility, listKey]);
 
-  const isOwner = tree.original_author === identity.publicKey;
   const displayTitle =
     tree.name || tree.species_common || tree.species_scientific || 'Unnamed Tree';
   const authorLabel = tree.author_handle
@@ -209,7 +210,7 @@ export function TreeDetailSheet({
           )}
         </div>
 
-        {isOwner && (
+        {canEdit && (
           <div style="display:flex; gap:8px">
             <button type="button" class="btn-primary btn-grow" onClick={() => onEdit(tree)}>
               Edit Tree

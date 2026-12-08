@@ -7,7 +7,7 @@ import {
   wrapKeyringForMember
 } from '../lib/crypto-e2e';
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
-import { getListMeta, LIST_VISIBILITY_META } from '../lib/list-meta';
+import { getListMeta, getWriteAccessSummary, LIST_VISIBILITY_META } from '../lib/list-meta';
 import type { ListMemberEntry, TreeListInfo } from '../lib/types';
 import { IconClose, IconLock, IconPlus, ListVisibilityIcon } from './Icons';
 
@@ -21,7 +21,23 @@ interface ListsModalProps {
 }
 
 type Tab = 'browse' | 'create' | 'manage';
-type CreateVisibility = 'private_e2e' | 'curated' | 'nft_gated';
+type ReadVisibility = 'curated' | 'nft_gated' | 'private_e2e';
+type WriteOption = 'owner_only' | 'allowlist' | 'readers';
+
+function toWritePolicyMode(
+  visibility: ReadVisibility,
+  option: WriteOption
+): 'owner_only' | 'allowlist' | 'open' | 'nft_holders' {
+  if (option === 'owner_only') return 'owner_only';
+  if (option === 'allowlist') return 'allowlist';
+  return visibility === 'nft_gated' ? 'nft_holders' : 'open';
+}
+
+function fromWritePolicyMode(mode?: string): WriteOption {
+  if (mode === 'open' || mode === 'nft_holders') return 'readers';
+  if (mode === 'allowlist') return 'allowlist';
+  return 'owner_only';
+}
 
 export function ListsModal({
   identity,
@@ -34,20 +50,92 @@ export function ListsModal({
   const [tab, setTab] = useState<Tab>('browse');
   const [managingList, setManagingList] = useState<TreeListInfo | null>(null);
 
-  // Create form
-  const [visibility, setVisibility] = useState<CreateVisibility>('private_e2e');
+  // Create form: orthogonal Read & Write controls
+  const [readAccess, setReadAccess] = useState<ReadVisibility>('private_e2e');
+  const [writeOption, setWriteOption] = useState<WriteOption>('allowlist');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [passSeats, setPassSeats] = useState('25');
-  const [clubWriteMode, setClubWriteMode] = useState<'owner_only' | 'nft_holders'>('nft_holders');
 
-  // Manage Private List members
-  const [inviteInput, setInviteInput] = useState('');
-  const [inviteRole, setInviteRole] = useState<'editor' | 'reader'>('editor');
+  // Manage access (both Private members & Public/Club writers)
+  const [peerInput, setPeerInput] = useState('');
+  const [inviteRole, setInviteRole] = useState<'editor' | 'reader'>('reader');
 
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const resolveRecipientPubkey = async (raw: string): Promise<string> => {
+    const trimmed = raw.trim();
+    if (/^[1-9A-HJ-NP-Za-km-z]{44}$/.test(trimmed)) return trimmed;
+    const prof = await fetchProfile(trimmed);
+    if (!prof) {
+      throw new Error(`Could not find user "${trimmed}". Use their @handle or 44-char key.`);
+    }
+    return prof.owner_pubkey;
+  };
+
+  const publishListUpdate = async (
+    target: TreeListInfo,
+    patch: {
+      write_policy?: { mode: 'open' | 'owner_only' | 'allowlist' | 'nft_holders'; writers: string[] };
+      members?: ListMemberEntry[];
+      key_epoch?: number;
+    }
+  ): Promise<{ rev: number; sig: string; next: TreeListInfo }> => {
+    const nextWritePolicy = patch.write_policy || {
+      mode: target.write_policy?.mode || 'owner_only',
+      writers: target.write_policy?.writers || []
+    };
+    const nextMembers = patch.members ?? target.members;
+    const nextEpoch = patch.key_epoch ?? target.key_epoch;
+
+    const data: Record<string, unknown> = {
+      v: 1,
+      list_id: target.list_id,
+      rev: (target.rev || 1) + 1,
+      prev_sig: target.tip_sig || null,
+      owner_pubkey: identity.publicKey,
+      ts: Date.now(),
+      visibility: target.visibility,
+      name: target.name,
+      description: target.description || null,
+      write_policy: nextWritePolicy,
+      nft_gate: target.nft_gate || null
+    };
+    if (target.visibility === 'private_e2e') {
+      data.key_epoch = nextEpoch || 1;
+      data.members = nextMembers || [];
+    }
+
+    const sig = signCanonicalData(data, identity.privateKey);
+    await submitSignedEnvelope({
+      module: 'Entmoot',
+      request: 'list_upsert',
+      data,
+      opt: { client: 'web-v1' },
+      sig,
+      access_hash: target.access_hash || null
+    });
+
+    const myEntry =
+      target.visibility === 'private_e2e'
+        ? (nextMembers || []).find((m) => m.pubkey === identity.publicKey)
+        : null;
+
+    const next: TreeListInfo = {
+      ...target,
+      rev: data.rev as number,
+      tip_sig: sig,
+      write_policy: nextWritePolicy,
+      key_epoch: target.visibility === 'private_e2e' ? (data.key_epoch as number) : target.key_epoch,
+      members: target.visibility === 'private_e2e' ? nextMembers || [] : [],
+      my_wrapped_key: myEntry
+        ? { wrapped_key: myEntry.wrapped_key, iv: myEntry.iv }
+        : target.my_wrapped_key
+    };
+    return { rev: data.rev as number, sig, next };
+  };
 
   const handleCreateList = async (e: Event) => {
     e.preventDefault();
@@ -66,9 +154,13 @@ export function ListsModal({
       let nftGate: { type: string; creator: string; nft_id: string | null } | null = null;
       let members: ListMemberEntry[] | undefined;
       let keyEpoch: number | undefined;
-      let writePolicy: { mode: string; writers: string[] } = { mode: 'owner_only', writers: [] };
+      const writeMode = toWritePolicyMode(readAccess, writeOption);
+      const writePolicy = {
+        mode: writeMode,
+        writers: writeMode === 'allowlist' && readAccess !== 'private_e2e' ? [identity.publicKey] : []
+      };
 
-      if (visibility === 'private_e2e') {
+      if (readAccess === 'private_e2e') {
         const keyring = { 1: generateListKey() };
         const wrappedSelf = await wrapKeyringForMember(
           keyring,
@@ -84,9 +176,7 @@ export function ListsModal({
             iv: wrappedSelf.iv
           }
         ];
-      } else if (visibility === 'curated') {
-        writePolicy = { mode: 'allowlist', writers: [identity.publicKey] };
-      } else if (visibility === 'nft_gated') {
+      } else if (readAccess === 'nft_gated') {
         const mintObj = {
           list_id: listId,
           name: name.trim(),
@@ -98,7 +188,6 @@ export function ListsModal({
         const minted = await mintListPass(mintObj, mintSig);
         accessHash = minted.access_hash;
         nftGate = { type: 'entmoot-list', creator: minted.creator, nft_id: minted.nft_id };
-        writePolicy = { mode: clubWriteMode, writers: [] };
       }
 
       const data: Record<string, unknown> = {
@@ -108,7 +197,7 @@ export function ListsModal({
         prev_sig: null,
         owner_pubkey: identity.publicKey,
         ts,
-        visibility,
+        visibility: readAccess,
         name: name.trim(),
         description: description.trim() || null,
         write_policy: writePolicy,
@@ -136,22 +225,99 @@ export function ListsModal({
     }
   };
 
-  const resolveRecipientPubkey = async (raw: string): Promise<string> => {
-    const trimmed = raw.trim();
-    if (/^[1-9A-HJ-NP-Za-km-z]{44}$/.test(trimmed)) return trimmed;
-    const prof = await fetchProfile(trimmed);
-    if (!prof) throw new Error(`Could not find user "${trimmed}". Use their @handle or 44-char key.`);
-    return prof.owner_pubkey;
+  const handleChangeWriteMode = async (option: WriteOption) => {
+    if (!managingList) return;
+    setError(null);
+    setStatus(null);
+    setBusy(true);
+    try {
+      const vis = managingList.visibility as ReadVisibility;
+      const mode = toWritePolicyMode(vis, option);
+      const existingWriters = managingList.write_policy?.writers || [];
+      const writers =
+        mode === 'allowlist' && vis !== 'private_e2e'
+          ? Array.from(new Set([identity.publicKey, ...existingWriters]))
+          : existingWriters;
+
+      // On Private lists, switching to "Only Me" demotes non-owner members to read-only
+      let members = managingList.members;
+      if (vis === 'private_e2e' && option === 'owner_only' && members) {
+        members = members.map((m) =>
+          m.pubkey === identity.publicKey ? m : { ...m, role: 'reader' as const }
+        );
+      }
+
+      const { next } = await publishListUpdate(managingList, {
+        write_policy: { mode, writers },
+        members
+      });
+      setManagingList(next);
+      setStatus('Write access updated on-chain.');
+      onListsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update write access');
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleInviteMember = async (e: Event) => {
+  const handleAddWriter = async (e: Event) => {
+    e.preventDefault();
+    if (!managingList || managingList.visibility === 'private_e2e') return;
+    setError(null);
+    setStatus(null);
+    setBusy(true);
+    try {
+      const targetPubkey = await resolveRecipientPubkey(peerInput);
+      const existing = managingList.write_policy?.writers || [];
+      if (existing.includes(targetPubkey) || targetPubkey === identity.publicKey) {
+        throw new Error('This person already has write access.');
+      }
+      const writers = Array.from(new Set([identity.publicKey, ...existing, targetPubkey]));
+      const { next } = await publishListUpdate(managingList, {
+        write_policy: { mode: 'allowlist', writers }
+      });
+      setManagingList(next);
+      setPeerInput('');
+      setStatus(`Added ${shortKey(targetPubkey)} as an approved editor.`);
+      onListsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add editor');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveWriter = async (pubkeyToRemove: string) => {
+    if (!managingList || managingList.visibility === 'private_e2e') return;
+    setError(null);
+    setStatus(null);
+    setBusy(true);
+    try {
+      const writers = (managingList.write_policy?.writers || []).filter(
+        (pk) => pk !== pubkeyToRemove
+      );
+      const { next } = await publishListUpdate(managingList, {
+        write_policy: { mode: 'allowlist', writers }
+      });
+      setManagingList(next);
+      setStatus(`Removed write access for ${shortKey(pubkeyToRemove)}.`);
+      onListsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to remove editor');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInvitePrivateMember = async (e: Event) => {
     e.preventDefault();
     if (!managingList || managingList.visibility !== 'private_e2e') return;
     setError(null);
     setStatus(null);
     setBusy(true);
     try {
-      const targetPubkey = await resolveRecipientPubkey(inviteInput);
+      const targetPubkey = await resolveRecipientPubkey(peerInput);
       const existingMembers = managingList.members || [];
       if (existingMembers.some((m) => m.pubkey === targetPubkey)) {
         throw new Error('This person is already a member of this list.');
@@ -167,49 +333,24 @@ export function ListsModal({
       );
       const wrappedForPeer = await wrapKeyringForMember(keyring, identity.privateKey, targetPubkey);
 
+      const effectiveRole =
+        managingList.write_policy?.mode === 'owner_only' ? 'reader' : inviteRole;
+
       const nextMembers: ListMemberEntry[] = [
         ...existingMembers,
         {
           pubkey: targetPubkey,
-          role: inviteRole,
+          role: effectiveRole,
           wrapped_key: wrappedForPeer.wrapped_key,
           iv: wrappedForPeer.iv
         }
       ];
 
-      const data = {
-        v: 1,
-        list_id: managingList.list_id,
-        rev: (managingList.rev || 1) + 1,
-        prev_sig: managingList.tip_sig || null,
-        owner_pubkey: identity.publicKey,
-        ts: Date.now(),
-        visibility: 'private_e2e',
-        name: managingList.name,
-        description: managingList.description || null,
-        write_policy: managingList.write_policy || { mode: 'owner_only', writers: [] },
-        nft_gate: null,
-        key_epoch: managingList.key_epoch || 1,
-        members: nextMembers
-      };
-      const sig = signCanonicalData(data, identity.privateKey);
-      await submitSignedEnvelope({
-        module: 'Entmoot',
-        request: 'list_upsert',
-        data,
-        opt: { client: 'web-v1' },
-        sig,
-        access_hash: null
-      });
-      setInviteInput('');
-      setStatus(`Invited ${shortKey(targetPubkey)} as ${inviteRole}.`);
+      const { next } = await publishListUpdate(managingList, { members: nextMembers });
+      setManagingList(next);
+      setPeerInput('');
+      setStatus(`Invited ${shortKey(targetPubkey)} as ${effectiveRole}.`);
       onListsChanged();
-      setManagingList({
-        ...managingList,
-        rev: data.rev,
-        tip_sig: sig,
-        members: nextMembers
-      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invite failed');
     } finally {
@@ -217,7 +358,35 @@ export function ListsModal({
     }
   };
 
-  const handleRevokeMember = async (pubkeyToRemove: string) => {
+  const handleTogglePrivateRole = async (member: ListMemberEntry) => {
+    if (!managingList || managingList.visibility !== 'private_e2e') return;
+    setError(null);
+    setStatus(null);
+    setBusy(true);
+    try {
+      const nextRole: 'editor' | 'reader' = member.role === 'editor' ? 'reader' : 'editor';
+      const nextMembers = (managingList.members || []).map((m) =>
+        m.pubkey === member.pubkey ? { ...m, role: nextRole } : m
+      );
+      const nextWriteMode =
+        nextRole === 'editor' && managingList.write_policy?.mode === 'owner_only'
+          ? 'allowlist'
+          : managingList.write_policy?.mode || 'allowlist';
+      const { next } = await publishListUpdate(managingList, {
+        write_policy: { mode: nextWriteMode, writers: [] },
+        members: nextMembers
+      });
+      setManagingList(next);
+      setStatus(`${shortKey(member.pubkey)} is now ${nextRole === 'editor' ? 'an Editor' : 'Read-only'}.`);
+      onListsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update role');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokePrivateMember = async (pubkeyToRemove: string) => {
     if (!managingList || managingList.visibility !== 'private_e2e') return;
     if (
       !confirm(
@@ -246,48 +415,30 @@ export function ListsModal({
         const w = await wrapKeyringForMember(updatedKeyring, identity.privateKey, m.pubkey);
         rewrapped.push({ pubkey: m.pubkey, role: m.role, wrapped_key: w.wrapped_key, iv: w.iv });
       }
-      const data = {
-        v: 1,
-        list_id: managingList.list_id,
-        rev: (managingList.rev || 1) + 1,
-        prev_sig: managingList.tip_sig || null,
-        owner_pubkey: identity.publicKey,
-        ts: Date.now(),
-        visibility: 'private_e2e',
-        name: managingList.name,
-        description: managingList.description || null,
-        write_policy: managingList.write_policy || { mode: 'owner_only', writers: [] },
-        nft_gate: null,
+      const { next } = await publishListUpdate(managingList, {
         key_epoch: nextEpoch,
         members: rewrapped
-      };
-      const sig = signCanonicalData(data, identity.privateKey);
-      await submitSignedEnvelope({
-        module: 'Entmoot',
-        request: 'list_upsert',
-        data,
-        opt: { client: 'web-v1' },
-        sig,
-        access_hash: null
       });
-      const myNewWrapped = rewrapped.find((m) => m.pubkey === identity.publicKey);
+      setManagingList(next);
       setStatus(`Member removed and list rotated to key epoch v${nextEpoch}.`);
       onListsChanged();
-      setManagingList({
-        ...managingList,
-        rev: data.rev,
-        tip_sig: sig,
-        key_epoch: nextEpoch,
-        members: rewrapped,
-        my_wrapped_key: myNewWrapped
-          ? { wrapped_key: myNewWrapped.wrapped_key, iv: myNewWrapped.iv }
-          : managingList.my_wrapped_key
-      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove member');
     } finally {
       setBusy(false);
     }
+  };
+
+  const readersWriteLabel = (vis: ReadVisibility) => {
+    if (vis === 'nft_gated') return 'Any Pass Holder';
+    if (vis === 'private_e2e') return 'All Invited Members';
+    return 'Everyone (Open)';
+  };
+
+  const readersWriteDesc = (vis: ReadVisibility) => {
+    if (vis === 'nft_gated') return 'Anyone holding a Club pass NFT can add trees.';
+    if (vis === 'private_e2e') return 'Every invited member can both view and add trees.';
+    return 'Anyone visiting the map can contribute trees.';
   };
 
   return (
@@ -296,7 +447,7 @@ export function ListsModal({
         <div style="display:flex; justify-content:space-between; align-items:center">
           <div>
             <h2 class="sheet-title">Tree Lists</h2>
-            <div class="sheet-subtitle">Switch map layers or create a private list</div>
+            <div class="sheet-subtitle">Separate read &amp; write permissions per map layer</div>
           </div>
           <button class="icon-btn" type="button" aria-label="Close" onClick={onClose}>
             <IconClose size={16} />
@@ -325,7 +476,7 @@ export function ListsModal({
               class={`chip-btn${tab === 'manage' ? ' active' : ''}`}
               onClick={() => setTab('manage')}
             >
-              Members
+              Access
             </button>
           )}
         </div>
@@ -338,7 +489,8 @@ export function ListsModal({
             {lists.map((l) => {
               const meta = getListMeta(l.visibility);
               const isSelected = l.list_id === activeListId;
-              const isMine = l.owner_pubkey === identity.publicKey;
+              const isMine = l.owner_pubkey === identity.publicKey && l.list_id !== 'public';
+              const writeSummary = getWriteAccessSummary(l);
               return (
                 <div
                   key={l.list_id}
@@ -362,22 +514,23 @@ export function ListsModal({
                         <span style="font-weight:400; color:var(--ink-400)">({l.tree_count})</span>
                       </div>
                       <div style="font-size:12px; color:var(--ink-600); margin-top:3px">
-                        {l.description || meta.summary}
+                        Read: {meta.readLabel} · Write: {writeSummary}
                       </div>
                     </button>
                     <span
                       class="tag-pill"
                       style={`background:${meta.badgeBg}; color:${meta.badgeColor}; flex-shrink:0`}
                     >
-                      {meta.shortBadge}
+                      {l.can_write === false ? 'Read-only' : meta.shortBadge}
                     </span>
                   </div>
 
-                  {l.visibility === 'private_e2e' && isMine && (
+                  {isMine && (
                     <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--ink-600)">
                       <span>
-                        {(l.members || []).length} member{(l.members || []).length === 1 ? '' : 's'} ·
-                        Encrypted on device
+                        {l.visibility === 'private_e2e'
+                          ? `${(l.members || []).length} member${(l.members || []).length === 1 ? '' : 's'} · Encrypted`
+                          : l.description || 'You own this list'}
                       </span>
                       <button
                         type="button"
@@ -385,6 +538,9 @@ export function ListsModal({
                         style="min-height:30px; font-size:12px"
                         onClick={() => {
                           setManagingList(l);
+                          setPeerInput('');
+                          setStatus(null);
+                          setError(null);
                           setTab('manage');
                         }}
                       >
@@ -406,20 +562,20 @@ export function ListsModal({
         )}
 
         {tab === 'create' && (
-          <form style="display:flex; flex-direction:column; gap:12px" onSubmit={handleCreateList}>
+          <form style="display:flex; flex-direction:column; gap:14px" onSubmit={handleCreateList}>
             <div class="field">
-              <label>Who can see and edit this list?</label>
+              <label>1. Who can view (Read access)?</label>
               <div style="display:flex; flex-direction:column; gap:6px">
-                {(['private_e2e', 'curated', 'nft_gated'] as CreateVisibility[]).map((v) => {
+                {(['curated', 'nft_gated', 'private_e2e'] as ReadVisibility[]).map((v) => {
                   const m = LIST_VISIBILITY_META[v];
-                  const active = visibility === v;
+                  const active = readAccess === v;
                   return (
                     <button
                       key={v}
                       type="button"
                       class="tree-card"
-                      style={`flex-direction:column; gap:4px; padding:11px 13px; border-color:${active ? m.pinColor : 'var(--hairline)'}; background:${active ? m.badgeBg : '#fff'}`}
-                      onClick={() => setVisibility(v)}
+                      style={`flex-direction:column; gap:3px; padding:10px 12px; border-color:${active ? m.pinColor : 'var(--hairline)'}; background:${active ? m.badgeBg : '#fff'}`}
+                      onClick={() => setReadAccess(v)}
                     >
                       <div style="display:flex; align-items:center; gap:7px; font-weight:600; font-size:14px">
                         <span style={`display:inline-flex; color:${m.pinColor}`}>
@@ -427,9 +583,51 @@ export function ListsModal({
                         </span>
                         <span>{m.label}</span>
                       </div>
-                      <div style="font-size:12px; color:var(--ink-600); line-height:1.4">
+                      <div style="font-size:12px; color:var(--ink-600); line-height:1.35">
                         {m.summary}
                       </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div class="field">
+              <label>2. Who can add &amp; edit trees (Write access)?</label>
+              <div style="display:flex; flex-direction:column; gap:6px">
+                {(
+                  [
+                    {
+                      id: 'owner_only' as WriteOption,
+                      title: 'Only Me',
+                      desc: 'Read-only for everyone else; only you can add or edit trees.'
+                    },
+                    {
+                      id: 'allowlist' as WriteOption,
+                      title: 'Approved Editors',
+                      desc:
+                        readAccess === 'private_e2e'
+                          ? 'Choose per member whether each person is Reader or Editor.'
+                          : 'You approve specific @handles or keys who can add and edit trees.'
+                    },
+                    {
+                      id: 'readers' as WriteOption,
+                      title: readersWriteLabel(readAccess),
+                      desc: readersWriteDesc(readAccess)
+                    }
+                  ]
+                ).map((opt) => {
+                  const active = writeOption === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      class="tree-card"
+                      style={`flex-direction:column; gap:2px; padding:9px 12px; border-color:${active ? 'var(--forest-700)' : 'var(--hairline)'}; background:${active ? 'var(--forest-100)' : '#fff'}`}
+                      onClick={() => setWriteOption(opt.id)}
+                    >
+                      <div style="font-weight:600; font-size:13px">{opt.title}</div>
+                      <div style="font-size:12px; color:var(--ink-600)">{opt.desc}</div>
                     </button>
                   );
                 })}
@@ -442,9 +640,9 @@ export function ListsModal({
                 id="list-name"
                 class="text-input"
                 placeholder={
-                  visibility === 'private_e2e'
+                  readAccess === 'private_e2e'
                     ? 'e.g. Secret Fig & Persimmon Groves'
-                    : visibility === 'nft_gated'
+                    : readAccess === 'nft_gated'
                       ? 'e.g. Bay Area Arborists Club'
                       : 'e.g. Neighborhood Heritage Oaks'
                 }
@@ -466,39 +664,23 @@ export function ListsModal({
               />
             </div>
 
-            {visibility === 'nft_gated' && (
-              <div class="field-row">
-                <div class="field">
-                  <label for="pass-seats">Transferable Pass Seats</label>
-                  <input
-                    id="pass-seats"
-                    class="text-input"
-                    type="number"
-                    min="1"
-                    max="10000"
-                    value={passSeats}
-                    onInput={(e) => setPassSeats((e.target as HTMLInputElement).value)}
-                  />
-                </div>
-                <div class="field">
-                  <label for="club-write">Who Can Add Trees?</label>
-                  <select
-                    id="club-write"
-                    class="select-input"
-                    value={clubWriteMode}
-                    onChange={(e) =>
-                      setClubWriteMode((e.target as HTMLSelectElement).value as 'owner_only' | 'nft_holders')
-                    }
-                  >
-                    <option value="nft_holders">Any Pass Holder</option>
-                    <option value="owner_only">Only Me (Owner)</option>
-                  </select>
-                </div>
+            {readAccess === 'nft_gated' && (
+              <div class="field">
+                <label for="pass-seats">Transferable Club Pass Seats</label>
+                <input
+                  id="pass-seats"
+                  class="text-input"
+                  type="number"
+                  min="1"
+                  max="10000"
+                  value={passSeats}
+                  onInput={(e) => setPassSeats((e.target as HTMLInputElement).value)}
+                />
               </div>
             )}
 
             <button type="submit" class="btn-primary" disabled={busy}>
-              {busy ? 'Creating & signing…' : `Create ${LIST_VISIBILITY_META[visibility].label} List`}
+              {busy ? 'Creating & signing…' : 'Create List'}
             </button>
           </form>
         )}
@@ -507,63 +689,161 @@ export function ListsModal({
           <div style="display:flex; flex-direction:column; gap:12px">
             <div class="info-box">
               <strong style="display:flex; align-items:center; gap:6px">
-                <IconLock size={13} />
+                <ListVisibilityIcon visibility={managingList.visibility} size={14} />
                 <span>
-                  {managingList.name} · Key Epoch v{managingList.key_epoch || 1}
+                  {managingList.name}
+                  {managingList.visibility === 'private_e2e'
+                    ? ` · Key Epoch v${managingList.key_epoch || 1}`
+                    : ''}
                 </span>
               </strong>
-              Coordinates, notes, and photos stay encrypted on your device. Removing someone rotates
-              the key so they cannot read any newly added trees.
+              Read: {getListMeta(managingList.visibility).readLabel} · Write:{' '}
+              {getWriteAccessSummary(managingList)}
             </div>
 
-            <form style="display:flex; flex-direction:column; gap:8px" onSubmit={handleInviteMember}>
-              <div class="field">
-                <label for="invite-peer">Invite by @username or 44-char Public Key</label>
-                <div style="display:flex; gap:6px">
-                  <input
-                    id="invite-peer"
-                    class="text-input"
-                    placeholder="@alice or pubkey"
-                    value={inviteInput}
-                    onInput={(e) => setInviteInput((e.target as HTMLInputElement).value)}
-                  />
-                  <select
-                    class="select-input"
-                    style="width:110px; flex-shrink:0"
-                    value={inviteRole}
-                    onChange={(e) => setInviteRole((e.target as HTMLSelectElement).value as 'editor' | 'reader')}
-                  >
-                    <option value="editor">Editor</option>
-                    <option value="reader">Reader</option>
-                  </select>
-                </div>
-              </div>
-              <button type="submit" class="btn-primary" disabled={busy || !inviteInput.trim()}>
-                {busy ? 'Wrapping key & inviting…' : 'Invite Member'}
-              </button>
-            </form>
-
-            <div style="display:flex; flex-direction:column; gap:6px">
-              {(managingList.members || []).map((m) => (
-                <div key={m.pubkey} class="rev-item">
-                  <span>
-                    <strong>{m.pubkey === identity.publicKey ? 'You' : shortKey(m.pubkey)}</strong> ·{' '}
-                    {m.role}
-                  </span>
-                  {m.pubkey !== identity.publicKey && (
+            <div class="field">
+              <label>Write Access Policy</label>
+              <div style="display:flex; gap:6px; flex-wrap:wrap">
+                {(['owner_only', 'allowlist', 'readers'] as WriteOption[]).map((opt) => {
+                  const active = fromWritePolicyMode(managingList.write_policy?.mode) === opt;
+                  const label =
+                    opt === 'owner_only'
+                      ? 'Only Me'
+                      : opt === 'allowlist'
+                        ? 'Approved Editors'
+                        : readersWriteLabel(managingList.visibility as ReadVisibility);
+                  return (
                     <button
+                      key={opt}
                       type="button"
-                      class="chip-btn chip-clear"
-                      style="min-height:28px; font-size:12px"
+                      class={`chip-btn${active ? ' active' : ''}`}
                       disabled={busy}
-                      onClick={() => handleRevokeMember(m.pubkey)}
+                      onClick={() => handleChangeWriteMode(opt)}
                     >
-                      Remove
+                      {label}
                     </button>
-                  )}
-                </div>
-              ))}
+                  );
+                })}
+              </div>
             </div>
+
+            {managingList.visibility !== 'private_e2e' &&
+              managingList.write_policy?.mode === 'allowlist' && (
+                <>
+                  <form style="display:flex; flex-direction:column; gap:8px" onSubmit={handleAddWriter}>
+                    <div class="field">
+                      <label for="writer-peer">Approve Editor (@username or 44-char Key)</label>
+                      <input
+                        id="writer-peer"
+                        class="text-input"
+                        placeholder="@alice or pubkey"
+                        value={peerInput}
+                        onInput={(e) => setPeerInput((e.target as HTMLInputElement).value)}
+                      />
+                    </div>
+                    <button type="submit" class="btn-primary" disabled={busy || !peerInput.trim()}>
+                      {busy ? 'Signing update…' : 'Add Approved Editor'}
+                    </button>
+                  </form>
+
+                  <div style="display:flex; flex-direction:column">
+                    {(managingList.write_policy.writers || []).map((pk) => (
+                      <div key={pk} class="rev-item">
+                        <span>
+                          <strong>{pk === identity.publicKey ? 'You (Owner)' : shortKey(pk)}</strong> ·
+                          Editor
+                        </span>
+                        {pk !== identity.publicKey && (
+                          <button
+                            type="button"
+                            class="chip-btn chip-clear"
+                            style="min-height:28px; font-size:12px"
+                            disabled={busy}
+                            onClick={() => handleRemoveWriter(pk)}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
+            {managingList.visibility === 'private_e2e' && (
+              <>
+                <form
+                  style="display:flex; flex-direction:column; gap:8px"
+                  onSubmit={handleInvitePrivateMember}
+                >
+                  <div class="field">
+                    <label for="invite-peer">Invite Member (@username or 44-char Key)</label>
+                    <div style="display:flex; gap:6px">
+                      <input
+                        id="invite-peer"
+                        class="text-input"
+                        placeholder="@alice or pubkey"
+                        value={peerInput}
+                        onInput={(e) => setPeerInput((e.target as HTMLInputElement).value)}
+                      />
+                      {managingList.write_policy?.mode !== 'owner_only' && (
+                        <select
+                          class="select-input"
+                          style="width:116px; flex-shrink:0"
+                          value={inviteRole}
+                          onChange={(e) =>
+                            setInviteRole((e.target as HTMLSelectElement).value as 'editor' | 'reader')
+                          }
+                        >
+                          <option value="reader">Read-only</option>
+                          <option value="editor">Editor</option>
+                        </select>
+                      )}
+                    </div>
+                  </div>
+                  <button type="submit" class="btn-primary" disabled={busy || !peerInput.trim()}>
+                    {busy ? 'Wrapping key & inviting…' : 'Invite Member'}
+                  </button>
+                </form>
+
+                <div style="display:flex; flex-direction:column">
+                  {(managingList.members || []).map((m) => (
+                    <div key={m.pubkey} class="rev-item">
+                      <span>
+                        <strong>
+                          {m.pubkey === identity.publicKey ? 'You' : shortKey(m.pubkey)}
+                        </strong>{' '}
+                        · {m.role === 'reader' ? 'Read-only' : m.role}
+                      </span>
+                      {m.pubkey !== identity.publicKey && (
+                        <div style="display:flex; gap:6px">
+                          {managingList.write_policy?.mode !== 'open' && (
+                            <button
+                              type="button"
+                              class="chip-btn"
+                              style="min-height:28px; font-size:12px"
+                              disabled={busy}
+                              onClick={() => handleTogglePrivateRole(m)}
+                            >
+                              {m.role === 'editor' ? 'Make Read-only' : 'Make Editor'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            class="chip-btn chip-clear"
+                            style="min-height:28px; font-size:12px"
+                            disabled={busy}
+                            onClick={() => handleRevokePrivateMember(m.pubkey)}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>

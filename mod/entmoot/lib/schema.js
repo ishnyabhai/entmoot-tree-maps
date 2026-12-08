@@ -12,7 +12,7 @@ const REQUEST_TYPES = Object.freeze({
 
 const VISIBILITIES = new Set(['public', 'private_e2e', 'nft_gated', 'curated']);
 const ALLOWED_PHOTO_MIMES = new Set(['image/webp', 'image/jpeg', 'image/png']);
-const WRITE_MODES = new Set(['owner_only', 'allowlist', 'nft_holders']);
+const WRITE_MODES = new Set(['open', 'owner_only', 'allowlist', 'nft_holders']);
 const MEMBER_ROLES = new Set(['owner', 'editor', 'reader']);
 
 const LIMITS = Object.freeze({
@@ -296,7 +296,7 @@ function validateListUpsertData(data) {
   if (descErr) return descErr;
 
   if (!isPlainObject(data.write_policy) || !WRITE_MODES.has(data.write_policy.mode)) {
-    return 'write_policy.mode must be owner_only, allowlist, or nft_holders';
+    return 'write_policy.mode must be open, owner_only, allowlist, or nft_holders';
   }
   if (data.write_policy.writers !== undefined) {
     if (!Array.isArray(data.write_policy.writers) || data.write_policy.writers.length > LIMITS.MAX_MEMBERS) {

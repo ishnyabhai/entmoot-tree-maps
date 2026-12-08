@@ -86,6 +86,7 @@ export interface TreeListInfo {
   my_role?: 'owner' | 'editor' | 'reader';
   my_wrapped_key?: { wrapped_key: string; iv: string } | null;
   has_access?: boolean;
+  can_write?: boolean;
   updated_at: number;
   tree_count: number;
 }

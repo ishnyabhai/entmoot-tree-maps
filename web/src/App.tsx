@@ -26,7 +26,7 @@ import type {
 import { AddTreeSheet } from './components/AddTreeSheet';
 import { AdminModal } from './components/AdminModal';
 import { DirectorySheet } from './components/DirectorySheet';
-import { IconCrosshair, IconLayers, IconPlus } from './components/Icons';
+import { IconCrosshair, IconLayers, IconLock, IconPlus } from './components/Icons';
 import { IdentityModal } from './components/IdentityModal';
 import { ListsModal } from './components/ListsModal';
 import { SearchBar } from './components/SearchBar';
@@ -537,10 +537,22 @@ export function App() {
             >
               <IconCrosshair size={18} />
             </button>
-            <button type="button" class="dock-add" onClick={startAddTree}>
-              <IconPlus size={17} />
-              <span>Add</span>
-            </button>
+            {activeList && activeList.can_write === false ? (
+              <button
+                type="button"
+                class="dock-pill"
+                title="You have read-only access on this list"
+                onClick={() => setListsOpen(true)}
+              >
+                <IconLock size={15} />
+                <span>Read-only</span>
+              </button>
+            ) : (
+              <button type="button" class="dock-add" onClick={startAddTree}>
+                <IconPlus size={17} />
+                <span>Add</span>
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -585,6 +597,18 @@ export function App() {
           tree={mode.tree}
           identity={identity}
           listKey={listKeys[mode.tree.list_id] || null}
+          canEdit={(() => {
+            const isAuthor = mode.tree.original_author === identity.publicKey;
+            if (mode.tree.list_id === 'public') return isAuthor;
+            const list = lists.find((l) => l.list_id === mode.tree.list_id);
+            if (!list) return isAuthor;
+            if (list.owner_pubkey === identity.publicKey) return true;
+            if (!list.can_write) return false;
+            const wMode =
+              list.write_policy?.mode || (list.visibility === 'private_e2e' ? 'allowlist' : 'owner_only');
+            if (wMode === 'open' || wMode === 'nft_holders') return isAuthor;
+            return true;
+          })()}
           onEdit={(tree) => {
             if (tree.lat != null && tree.lng != null) {
               mapRef.current?.flyTo(tree.lng, tree.lat, 18);

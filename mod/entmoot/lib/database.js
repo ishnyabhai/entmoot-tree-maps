@@ -195,49 +195,30 @@ class EntmootDatabase {
     return row ? row.handle : '';
   }
 
-  _isAuthorizedTreeWriter(listId, existingTree, authorPubkey) {
-    if (existingTree) {
-      if (existingTree.original_author === authorPubkey) {
-        return true;
-      }
-      const list = this.getListById(listId);
-      if (!list) return false;
-      if (list.owner_pubkey === authorPubkey) return true;
-      if (list.visibility === 'curated') {
-        if (list.write_policy?.mode === 'allowlist' && Array.isArray(list.write_policy.writers)) {
-          return list.write_policy.writers.includes(authorPubkey);
-        }
-      }
-      if (list.visibility === 'private_e2e' && Array.isArray(list.members)) {
-        const m = list.members.find((x) => x.pubkey === authorPubkey);
-        return Boolean(m && (m.role === 'owner' || m.role === 'editor'));
-      }
-      return false;
-    }
+  _canWriteToList(list, authorPubkey) {
+    if (!authorPubkey) return false;
+    if (!list) return false;
+    if (list.list_id === 'public') return true;
+    if (list.owner_pubkey === authorPubkey) return true;
 
-    // New tree creation
-    if (listId === 'public') {
-      return true;
-    }
-    const list = this.getListById(listId);
-    if (!list) {
-      return false;
-    }
-    if (list.owner_pubkey === authorPubkey) {
-      return true;
-    }
+    const policy = list.write_policy || {};
+    const mode = policy.mode || (list.visibility === 'private_e2e' ? 'allowlist' : 'owner_only');
+
     if (list.visibility === 'private_e2e') {
       const m = Array.isArray(list.members)
         ? list.members.find((x) => x.pubkey === authorPubkey)
         : null;
-      return Boolean(m && (m.role === 'owner' || m.role === 'editor'));
+      if (!m) return false;
+      if (mode === 'open') return true;
+      return m.role === 'owner' || m.role === 'editor';
     }
-    const policy = list.write_policy || {};
-    if (policy.mode === 'open') return true;
-    if (policy.mode === 'allowlist' && Array.isArray(policy.writers)) {
+
+    if (mode === 'owner_only') return false;
+    if (mode === 'open') return list.visibility === 'curated' || list.visibility === 'public';
+    if (mode === 'allowlist' && Array.isArray(policy.writers)) {
       return policy.writers.includes(authorPubkey);
     }
-    if (policy.mode === 'nft_holders' && list.visibility === 'nft_gated' && list.nft_gate) {
+    if (mode === 'nft_holders' && list.visibility === 'nft_gated' && list.nft_gate) {
       return this.doesPubkeyHoldMatchingNft({
         ownerPubkey: authorPubkey,
         nftType: list.nft_gate.type || 'entmoot-list',
@@ -246,6 +227,36 @@ class EntmootDatabase {
       });
     }
     return false;
+  }
+
+  _isAuthorizedTreeWriter(listId, existingTree, authorPubkey) {
+    if (!authorPubkey) return false;
+
+    if (listId === 'public') {
+      if (!existingTree) return true;
+      return existingTree.original_author === authorPubkey;
+    }
+
+    const list = this.getListById(listId);
+    if (!list) return false;
+    if (list.owner_pubkey === authorPubkey) return true;
+
+    // Must still hold write permission on this list
+    if (!this._canWriteToList(list, authorPubkey)) {
+      return false;
+    }
+
+    if (!existingTree) {
+      return true;
+    }
+
+    // On open / pass-holder write lists, non-owner writers can only edit their own trees;
+    // on explicit editor allowlists (curated/club/private), approved editors can collaborate.
+    const mode = list.write_policy?.mode || (list.visibility === 'private_e2e' ? 'allowlist' : 'owner_only');
+    if (mode === 'open' || mode === 'nft_holders') {
+      return existingTree.original_author === authorPubkey;
+    }
+    return true;
   }
 
   _syncFtsRow(treeId, fields) {
@@ -940,7 +951,8 @@ class EntmootDatabase {
           my_wrapped_key: memberEntry
             ? { wrapped_key: memberEntry.wrapped_key, iv: memberEntry.iv }
             : null,
-          has_access: true
+          has_access: true,
+          can_write: this._canWriteToList(parsed, viewerPubkey)
         });
       } else if (parsed.visibility === 'nft_gated') {
         const hasAccess = Boolean(
@@ -957,13 +969,15 @@ class EntmootDatabase {
         visible.push({
           ...parsed,
           members: [],
-          has_access: hasAccess
+          has_access: hasAccess,
+          can_write: this._canWriteToList(parsed, viewerPubkey)
         });
       } else {
         visible.push({
           ...parsed,
           members: [],
-          has_access: true
+          has_access: true,
+          can_write: parsed.list_id === 'public' ? true : this._canWriteToList(parsed, viewerPubkey)
         });
       }
     }
