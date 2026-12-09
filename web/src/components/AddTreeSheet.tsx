@@ -6,7 +6,7 @@ import {
   uploadEncryptedMediaBlob,
   uploadMediaBlob
 } from '../lib/api';
-import { normalizeTags, uuidv7 } from '../lib/canonical';
+import { ALLOWED_TAGS, normalizeTags, uuidv7 } from '../lib/canonical';
 import {
   encryptMediaBytes,
   encryptTreePayload,
@@ -61,7 +61,9 @@ export function AddTreeSheet({
   const [speciesCommon, setSpeciesCommon] = useState(editingTree?.species_common || '');
   const [speciesSci, setSpeciesSci] = useState(editingTree?.species_scientific || '');
   const [description, setDescription] = useState(editingTree?.description || '');
-  const [tagsRaw, setTagsRaw] = useState((editingTree?.payload?.tags || []).join(', '));
+  const [selectedTags, setSelectedTags] = useState<string[]>(() =>
+    normalizeTags(editingTree?.payload?.tags || [])
+  );
   const [dbhCm, setDbhCm] = useState(
     editingTree?.payload?.attrs?.dbh_cm != null ? String(editingTree.payload.attrs.dbh_cm) : ''
   );
@@ -176,7 +178,7 @@ export function AddTreeSheet({
       description: description.trim() || null,
       attrs,
       photos: [...existingPhotos],
-      tags: normalizeTags(tagsRaw)
+      tags: normalizeTags(selectedTags)
     };
 
     const queueForOffline = async () => {
@@ -507,14 +509,26 @@ export function AddTreeSheet({
         {showDetails && (
           <>
             <div class="field">
-              <label for="tree-tags">Tags (comma separated)</label>
-              <input
-                id="tree-tags"
-                class="text-input"
-                placeholder="heritage, shade, fruiting"
-                value={tagsRaw}
-                onInput={(e) => setTagsRaw((e.target as HTMLInputElement).value)}
-              />
+              <label>Status / Frequency Tag</label>
+              <div style="display:flex; gap:6px; flex-wrap:wrap">
+                {ALLOWED_TAGS.map((t) => {
+                  const active = selectedTags.includes(t.id);
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      class={`chip-btn${active ? ' active' : ''}`}
+                      onClick={() =>
+                        setSelectedTags((prev) =>
+                          prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id]
+                        )
+                      }
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div class="field-row">

@@ -56,20 +56,32 @@ export function uuidv7(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export function normalizeTags(raw: string): string[] {
+export const ALLOWED_TAGS = [
+  { id: 'ert', label: 'ERT' },
+  { id: 'common', label: 'Common' },
+  { id: 'occasional', label: 'Occasional' }
+] as const;
+
+export type AllowedTagId = (typeof ALLOWED_TAGS)[number]['id'];
+
+const ALLOWED_TAG_SET = new Set<string>(ALLOWED_TAGS.map((t) => t.id));
+
+export function formatTagLabel(tag: string): string {
+  const lower = String(tag || '').toLowerCase();
+  const found = ALLOWED_TAGS.find((t) => t.id === lower);
+  return found ? found.label : tag;
+}
+
+export function normalizeTags(raw: string | string[]): string[] {
+  const parts = Array.isArray(raw) ? raw : raw.split(/[,\s]+/);
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const piece of raw.split(/[,\s]+/)) {
-    const cleaned = piece
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 32);
-    if (cleaned && /^[a-z0-9][a-z0-9-]{0,31}$/.test(cleaned) && !seen.has(cleaned)) {
+  for (const piece of parts) {
+    let cleaned = String(piece || '').trim().toLowerCase();
+    if (cleaned === 'occassional') cleaned = 'occasional';
+    if (ALLOWED_TAG_SET.has(cleaned) && !seen.has(cleaned)) {
       seen.add(cleaned);
       out.push(cleaned);
-      if (out.length >= 16) break;
     }
   }
   return out;

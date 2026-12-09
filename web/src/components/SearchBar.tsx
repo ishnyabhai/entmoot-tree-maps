@@ -1,4 +1,5 @@
 import { useState } from 'preact/hooks';
+import { ALLOWED_TAGS, formatTagLabel } from '../lib/canonical';
 import { getListMeta } from '../lib/list-meta';
 import type { QueryFilters, SortMode, TreeListInfo } from '../lib/types';
 import {
@@ -154,6 +155,20 @@ export function SearchBar({
             {filters.order === 'asc' ? '↑ Asc' : '↓ Desc'}
           </button>
 
+          <select
+            class="chip-select"
+            aria-label="Filter by tag"
+            value={filters.tag}
+            onChange={(e) => update({ tag: (e.target as HTMLSelectElement).value })}
+          >
+            <option value="">All Tags</option>
+            {ALLOWED_TAGS.map((t) => (
+              <option key={t.id} value={t.id}>
+                Tag: {t.label}
+              </option>
+            ))}
+          </select>
+
           <button
             type="button"
             class={`chip-btn${isMineActive ? ' active' : ''}`}
@@ -179,7 +194,7 @@ export function SearchBar({
               class="chip-btn chip-clear"
               onClick={() => update({ tag: '' })}
             >
-              <span>#{filters.tag}</span>
+              <span>{formatTagLabel(filters.tag)}</span>
               <IconClose size={12} />
             </button>
           )}

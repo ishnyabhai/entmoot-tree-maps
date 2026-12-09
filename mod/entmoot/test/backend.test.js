@@ -125,7 +125,7 @@ test('database: spatial R*Tree bbox, FTS5 search, sorting by author/name/species
         species_common: 'Coast Live Oak',
         species_scientific: 'Quercus agrifolia',
         description: 'Huge twisted trunk in Golden Gate Park.',
-        tags: ['heritage', 'shade']
+        tags: ['ert', 'occasional']
       }
     },
     bob.privateKey
@@ -148,7 +148,7 @@ test('database: spatial R*Tree bbox, FTS5 search, sorting by author/name/species
         species_common: 'Coast Redwood',
         species_scientific: 'Sequoia sempervirens',
         description: 'Towering coastal giant.',
-        tags: ['giant', 'evergreen']
+        tags: ['common']
       }
     },
     alice.privateKey
@@ -171,7 +171,7 @@ test('database: spatial R*Tree bbox, FTS5 search, sorting by author/name/species
         species_common: 'American Elm',
         species_scientific: 'Ulmus americana',
         description: 'Classic literary walk elm.',
-        tags: ['historic']
+        tags: ['occasional']
       }
     },
     alice.privateKey
@@ -192,7 +192,7 @@ test('database: spatial R*Tree bbox, FTS5 search, sorting by author/name/species
 
   // Filter by author (@handle) and tag
   assert.equal(db.queryTrees({ author: '@botanist_bob' }).total, 1);
-  assert.equal(db.queryTrees({ tag: 'heritage' }).total, 1);
+  assert.equal(db.queryTrees({ tag: 'ert' }).total, 1);
 
   // Sort by author ascending -> arbor_alice first, botanist_bob last
   const byAuthor = db.queryTrees({ sort: 'author', order: 'asc' });

@@ -1,4 +1,5 @@
 import { mediaUrl } from '../lib/api';
+import { formatTagLabel } from '../lib/canonical';
 import { downloadTreesCsv } from '../lib/csv';
 import { shortKey } from '../lib/identity';
 import type { TreeListInfo, TreeRecord } from '../lib/types';
@@ -100,7 +101,7 @@ export function DirectorySheet({
                   <div class="tag-list" style="margin-top:4px">
                     {tree.payload.tags.slice(0, 3).map((tag) => (
                       <span key={tag} class="tag-pill">
-                        #{tag}
+                        {formatTagLabel(tag)}
                       </span>
                     ))}
                   </div>

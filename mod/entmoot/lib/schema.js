@@ -12,6 +12,7 @@ const REQUEST_TYPES = Object.freeze({
 
 const VISIBILITIES = new Set(['public', 'private_e2e', 'nft_gated', 'curated']);
 const ALLOWED_PHOTO_MIMES = new Set(['image/webp', 'image/jpeg', 'image/png']);
+const ALLOWED_TAGS = new Set(['ert', 'common', 'occasional']);
 const WRITE_MODES = new Set(['open', 'owner_only', 'allowlist', 'nft_holders']);
 const MEMBER_ROLES = new Set(['owner', 'editor', 'reader']);
 
@@ -188,13 +189,13 @@ function validatePlaintextTreePayload(payload) {
   }
 
   if (payload.tags !== undefined) {
-    if (!Array.isArray(payload.tags) || payload.tags.length > LIMITS.MAX_TAGS) {
-      return `payload.tags must be an array of at most ${LIMITS.MAX_TAGS} items`;
+    if (!Array.isArray(payload.tags) || payload.tags.length > ALLOWED_TAGS.size) {
+      return `payload.tags must be an array of at most ${ALLOWED_TAGS.size} allowed tags`;
     }
     for (let i = 0; i < payload.tags.length; i++) {
       const tag = payload.tags[i];
-      if (typeof tag !== 'string' || !RE_TAG.test(tag)) {
-        return `payload.tags[${i}] must match ${RE_TAG}`;
+      if (typeof tag !== 'string' || !ALLOWED_TAGS.has(tag)) {
+        return `payload.tags[${i}] must be one of: ert, common, occasional`;
       }
     }
   }
@@ -473,16 +474,11 @@ function normalizeTags(tags) {
   const seen = new Set();
   const out = [];
   for (const raw of tags) {
-    const cleaned = String(raw || '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, LIMITS.MAX_TAG_LEN);
-    if (cleaned && RE_TAG.test(cleaned) && !seen.has(cleaned)) {
+    let cleaned = String(raw || '').trim().toLowerCase();
+    if (cleaned === 'occassional') cleaned = 'occasional';
+    if (ALLOWED_TAGS.has(cleaned) && !seen.has(cleaned)) {
       seen.add(cleaned);
       out.push(cleaned);
-      if (out.length >= LIMITS.MAX_TAGS) break;
     }
   }
   return out;
@@ -492,6 +488,7 @@ module.exports = {
   MODULE_NAME,
   SCHEMA_VERSION,
   REQUEST_TYPES,
+  ALLOWED_TAGS,
   LIMITS,
   canonicalJson,
   validateEnvelope,

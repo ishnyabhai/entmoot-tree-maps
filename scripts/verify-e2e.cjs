@@ -189,7 +189,7 @@ async function main() {
             mime: 'image/webp'
           }
         ],
-        tags: ['heritage', 'shade']
+        tags: ['ert', 'occasional']
       }
     };
     const rev1Envelope = {

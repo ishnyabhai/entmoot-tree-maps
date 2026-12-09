@@ -60,7 +60,7 @@ test('validateEnvelope accepts a valid public tree_upsert', () => {
             mime: 'image/webp'
           }
         ],
-        tags: ['heritage', 'shade']
+        tags: ['ert', 'occasional']
       }
     },
     opt: { client: 'web-v1' },
@@ -226,12 +226,32 @@ test('validateEnvelope validates tree_delete, list_upsert, and profile_update', 
   assert.equal(profRes.ok, true);
 });
 
-test('normalizeHandle and normalizeTags sanitize inputs cleanly', () => {
+test('normalizeHandle and normalizeTags enforce allowed tags (ert, common, occasional)', () => {
   assert.equal(normalizeHandle('  TreeBeard  '), 'treebeard');
-  assert.deepEqual(normalizeTags([' Heritage ', 'Old Growth!', 'heritage', '']), [
-    'heritage',
-    'old-growth'
+  assert.deepEqual(normalizeTags([' ERT ', 'Occassional', 'random-tag', 'Common', 'ert', '']), [
+    'ert',
+    'occasional',
+    'common'
   ]);
+
+  const badTag = validateEnvelope({
+    module: 'Entmoot',
+    request: 'tree_upsert',
+    data: {
+      v: 1,
+      tree_id: SAMPLE_UUID,
+      rev: 1,
+      prev_sig: null,
+      list_id: 'public',
+      author_pubkey: SAMPLE_PUBKEY,
+      ts: SAMPLE_TS,
+      visibility: 'public',
+      payload: { lat: 37.7, lng: -122.4, tags: ['custom-tag'] }
+    },
+    sig: SAMPLE_SIG,
+    access_hash: null
+  });
+  assert.equal(badTag.ok, false);
 });
 
 test('toCsv exports local_name, flowering, fruiting safely and getTreeById includes revision snapshots', () => {
@@ -256,7 +276,7 @@ test('toCsv exports local_name, flowering, fruiting safely and getTreeById inclu
     payload: {
       gps_accuracy_m: 4.5,
       attrs: { health: 'good', flowering: true, fruiting: false, dbh_cm: 95, height_m: 16 },
-      tags: ['heritage'],
+      tags: ['ert'],
       photos: [{ sha256: SAMPLE_SHA256, thumb_sha256: SAMPLE_SHA256, w: 800, h: 600, mime: 'image/webp' }]
     },
     created_at: SAMPLE_TS,
