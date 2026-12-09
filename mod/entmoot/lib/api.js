@@ -56,11 +56,92 @@ function toGeoJson(result) {
           tags: item.payload?.tags || [],
           photos: item.payload?.photos || [],
           attrs: item.payload?.attrs || {},
+          quantity:
+            Number.isInteger(item.payload?.attrs?.quantity) && item.payload.attrs.quantity > 1
+              ? item.payload.attrs.quantity
+              : 1,
           created_at: item.created_at,
           updated_at: item.updated_at
         }
       }))
   };
+}
+
+function escapeCsvCell(val) {
+  if (val === null || val === undefined) return '';
+  let str = String(val);
+  // Protect spreadsheets from formula injection without corrupting negative coordinates
+  if (/^[=+@\t\r]/.test(str) || (/^-/.test(str) && !/^-\d+(\.\d+)?$/.test(str))) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+const CSV_HEADERS = [
+  'tree_id',
+  'name',
+  'species_common',
+  'species_scientific',
+  'quantity',
+  'lat',
+  'lng',
+  'gps_accuracy_m',
+  'health',
+  'fruiting',
+  'dbh_cm',
+  'height_m',
+  'tags',
+  'description',
+  'author',
+  'list_id',
+  'visibility',
+  'rev',
+  'created_at',
+  'updated_at',
+  'photo_hashes'
+];
+
+function toCsv(items) {
+  const rows = [CSV_HEADERS.join(',')];
+  for (const t of items) {
+    const payload = t.payload || {};
+    const attrs = payload.attrs || {};
+    const qty =
+      Number.isInteger(attrs.quantity) && attrs.quantity > 1 ? attrs.quantity : 1;
+    const author = t.author_handle ? `@${t.author_handle}` : t.original_author || '';
+    const tags = Array.isArray(payload.tags) ? payload.tags.join('; ') : '';
+    const photoHashes = Array.isArray(payload.photos)
+      ? payload.photos.map((p) => p.sha256).filter(Boolean).join('; ')
+      : '';
+    const line = [
+      t.tree_id,
+      t.name || '',
+      t.species_common || '',
+      t.species_scientific || '',
+      qty,
+      t.lat != null ? t.lat : '',
+      t.lng != null ? t.lng : '',
+      payload.gps_accuracy_m != null ? payload.gps_accuracy_m : '',
+      attrs.health || '',
+      attrs.fruiting ? 'true' : '',
+      attrs.dbh_cm != null ? attrs.dbh_cm : '',
+      attrs.height_m != null ? attrs.height_m : '',
+      tags,
+      t.description || '',
+      author,
+      t.list_id || '',
+      t.visibility || '',
+      t.rev != null ? t.rev : '',
+      t.created_at ? new Date(t.created_at).toISOString() : '',
+      t.updated_at ? new Date(t.updated_at).toISOString() : '',
+      photoHashes
+    ].map(escapeCsvCell);
+    rows.push(line.join(','));
+  }
+  return rows.join('\r\n') + '\r\n';
 }
 
 /**
@@ -186,6 +267,12 @@ function mountEntmootRoutes(mod, expressapp, express) {
     if (format === 'geojson') {
       return res.json(toGeoJson(result));
     }
+    if (format === 'csv') {
+      const safeName = listId.replace(/[^a-z0-9_-]/gi, '').slice(0, 40) || 'trees';
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="entmoot-${safeName}.csv"`);
+      return res.send(toCsv(result.items));
+    }
     return res.json({ ok: true, ...result });
   });
 
@@ -219,6 +306,12 @@ function mountEntmootRoutes(mod, expressapp, express) {
           list_visibility: 'private_e2e'
         });
       }
+    }
+    if (String(req.query.format || '').toLowerCase() === 'csv') {
+      const safeId = String(tree.tree_id).replace(/[^a-z0-9_-]/gi, '').slice(0, 36);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="entmoot-tree-${safeId}.csv"`);
+      return res.send(toCsv([tree]));
     }
     return res.json({ ok: true, tree });
   });
@@ -585,5 +678,6 @@ function mountEntmootRoutes(mod, expressapp, express) {
 module.exports = {
   mountEntmootRoutes,
   parseBbox,
-  toGeoJson
+  toGeoJson,
+  toCsv
 };

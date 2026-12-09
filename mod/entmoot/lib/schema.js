@@ -155,6 +155,12 @@ function validatePlaintextTreePayload(payload) {
     if (!isPlainObject(payload.attrs)) {
       return 'payload.attrs must be a plain object';
     }
+    if (payload.attrs.quantity !== undefined && payload.attrs.quantity !== null) {
+      const q = payload.attrs.quantity;
+      if (!Number.isInteger(q) || q < 1 || q > 100_000) {
+        return 'payload.attrs.quantity must be an integer in [1, 100000]';
+      }
+    }
     if (Buffer.byteLength(JSON.stringify(payload.attrs), 'utf8') > LIMITS.MAX_ATTRS_BYTES) {
       return `payload.attrs exceeds ${LIMITS.MAX_ATTRS_BYTES} bytes`;
     }

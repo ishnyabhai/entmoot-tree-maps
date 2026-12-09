@@ -156,6 +156,16 @@ export function IconCloudOff({ size = 15 }: IconProps) {
   );
 }
 
+export function IconDownload({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M12 4v11" />
+      <path d="m7 11 5 5 5-5" />
+      <path d="M5 19h14" />
+    </svg>
+  );
+}
+
 export function ListVisibilityIcon({ visibility, size = 15 }: { visibility?: string; size?: number }) {
   if (visibility === 'private_e2e') return <IconLock size={size} />;
   if (visibility === 'nft_gated') return <IconTicket size={size} />;

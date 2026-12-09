@@ -15,6 +15,7 @@ import {
   type EncryptedTreePayload,
   type ListKeyring
 } from './lib/crypto-e2e';
+import { downloadTreesCsv, getTreeQuantity } from './lib/csv';
 import { loadOrCreateIdentity, signRawMessage, type LocalIdentity } from './lib/identity';
 import { flushOfflineQueue, listOfflineTrees } from './lib/offline-queue';
 import type {
@@ -262,6 +263,7 @@ export function App() {
                   tags: t.payload.tags || [],
                   photos: t.payload.photos || [],
                   attrs: t.payload.attrs || {},
+                  quantity: getTreeQuantity(t),
                   created_at: t.created_at,
                   updated_at: t.updated_at
                 }
@@ -795,6 +797,35 @@ export function App() {
             if (list.list_id !== 'public') url.searchParams.set('list', list.list_id);
             else url.searchParams.delete('list');
             shareUrl(list.name, url.toString());
+          }}
+          onExportListCsv={async (list) => {
+            try {
+              const raw = await fetchTreesDirectory({ list: list.list_id }, 1000, 0);
+              let rows = raw.items;
+              if (list.visibility === 'private_e2e') {
+                const key = listKeys[list.list_id];
+                if (!key) {
+                  showToast('Private list encryption key unavailable.');
+                  return;
+                }
+                rows = await decryptPrivateRecords(raw.items, key, {
+                  list: list.list_id,
+                  q: '',
+                  author: '',
+                  tag: '',
+                  sort: 'newest',
+                  order: 'desc'
+                });
+              }
+              if (rows.length === 0) {
+                showToast('No trees to export in this list.');
+                return;
+              }
+              downloadTreesCsv(rows, list.name);
+              showToast(`Exported ${rows.length} ${rows.length === 1 ? 'pin' : 'pins'} to CSV.`);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'CSV export failed');
+            }
           }}
           onListsChanged={(selectId) => {
             refreshListsForIdentity(identity);

@@ -7,6 +7,7 @@ export interface TreePhoto {
 }
 
 export interface TreeAttrs {
+  quantity?: number;
   dbh_cm?: number | null;
   height_m?: number | null;
   health?: 'excellent' | 'good' | 'fair' | 'poor' | 'dead' | string;
@@ -127,6 +128,7 @@ export interface TreeGeoJsonFeature {
     tags: string[];
     photos: TreePhoto[];
     attrs: TreeAttrs;
+    quantity?: number;
     created_at: number;
     updated_at: number;
   };

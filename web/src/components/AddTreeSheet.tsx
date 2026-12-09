@@ -58,6 +58,13 @@ export function AddTreeSheet({
   const isPrivateList = targetVisibility === 'private_e2e';
   const listMeta = getListMeta(targetVisibility);
   const [name, setName] = useState(editingTree?.name || '');
+  const initialQty =
+    Number.isInteger(Number(editingTree?.payload?.attrs?.quantity)) &&
+    Number(editingTree?.payload?.attrs?.quantity) > 1
+      ? Number(editingTree?.payload?.attrs?.quantity)
+      : 1;
+  const [isGroup, setIsGroup] = useState(initialQty > 1);
+  const [quantityRaw, setQuantityRaw] = useState(initialQty > 1 ? String(initialQty) : '2');
   const [speciesCommon, setSpeciesCommon] = useState(editingTree?.species_common || '');
   const [speciesSci, setSpeciesSci] = useState(editingTree?.species_scientific || '');
   const [description, setDescription] = useState(editingTree?.description || '');
@@ -148,10 +155,19 @@ export function AddTreeSheet({
       return;
     }
 
+    const parsedQty = isGroup ? Math.floor(Number(quantityRaw)) : 1;
+    if (isGroup && (!Number.isInteger(parsedQty) || parsedQty < 2 || parsedQty > 100_000)) {
+      setError('Enter a group quantity between 2 and 100,000 trees.');
+      return;
+    }
+
     const attrs: Record<string, unknown> = {
       health,
       fruiting
     };
+    if (isGroup && parsedQty > 1) {
+      attrs.quantity = parsedQty;
+    }
     if (dbhCm.trim() && Number.isFinite(Number(dbhCm))) {
       attrs.dbh_cm = Number(dbhCm);
     }
@@ -393,15 +409,56 @@ export function AddTreeSheet({
         </div>
 
         <div class="field">
-          <label for="tree-name">Tree Name (optional)</label>
+          <label for="tree-name">{isGroup ? 'Group / Grove Name (optional)' : 'Tree Name (optional)'}</label>
           <input
             id="tree-name"
             class="text-input"
-            placeholder="e.g. Grandmother Oak"
+            placeholder={isGroup ? 'e.g. Creekside Oak Grove' : 'e.g. Grandmother Oak'}
             maxLength={120}
             value={name}
             onInput={(e) => setName((e.target as HTMLInputElement).value)}
           />
+        </div>
+
+        <div class="field">
+          <label>Pin Type</label>
+          <div style="display:flex; gap:8px; align-items:center">
+            <div class="seg-group" style="grid-template-columns:1fr 1fr; flex:1" role="radiogroup" aria-label="Single tree or group">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!isGroup}
+                class={`seg-btn${!isGroup ? ' active' : ''}`}
+                onClick={() => setIsGroup(false)}
+              >
+                Single tree
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={isGroup}
+                class={`seg-btn${isGroup ? ' active' : ''}`}
+                onClick={() => setIsGroup(true)}
+              >
+                Group / grove
+              </button>
+            </div>
+            {isGroup && (
+              <input
+                id="tree-quantity"
+                class="text-input"
+                type="number"
+                inputMode="numeric"
+                min="2"
+                max="100000"
+                aria-label="Number of trees in group"
+                placeholder="Qty"
+                style="width:92px; flex-shrink:0"
+                value={quantityRaw}
+                onInput={(e) => setQuantityRaw((e.target as HTMLInputElement).value)}
+              />
+            )}
+          </div>
         </div>
 
         <div class="field-row">

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
 import { fetchEncryptedMediaBytes, mediaUrl, submitSignedEnvelope } from '../lib/api';
 import { decryptMediaBytes, type ListKeyring } from '../lib/crypto-e2e';
+import { downloadTreesCsv, getTreeQuantity } from '../lib/csv';
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta } from '../lib/list-meta';
 import type { TreeRecord } from '../lib/types';
-import { IconChevron, IconClose, IconShare, ListVisibilityIcon } from './Icons';
+import { IconChevron, IconClose, IconDownload, IconShare, ListVisibilityIcon } from './Icons';
 
 interface TreeDetailSheetProps {
   tree: TreeRecord;
@@ -72,6 +73,7 @@ export function TreeDetailSheet({
     ? `@${tree.author_handle}`
     : shortKey(tree.original_author);
   const attrs = tree.payload?.attrs || {};
+  const quantity = getTreeQuantity(tree);
   const tags = tree.payload?.tags || [];
 
   const handleDelete = async () => {
@@ -116,6 +118,15 @@ export function TreeDetailSheet({
           {tree.species_scientific && <div class="sheet-subtitle">{tree.species_scientific}</div>}
         </div>
         <div style="display:flex; align-items:center; gap:2px">
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="Export tree to CSV"
+            title="Export CSV"
+            onClick={() => downloadTreesCsv([tree], displayTitle)}
+          >
+            <IconDownload size={16} />
+          </button>
           {tree.visibility !== 'private_e2e' && (
             <button
               class="icon-btn"
@@ -188,6 +199,12 @@ export function TreeDetailSheet({
               {authorLabel}
             </button>
           </div>
+          {quantity > 1 && (
+            <div class="kv-row">
+              <span class="kv-label">Quantity</span>
+              <span class="kv-value">{quantity.toLocaleString()} trees (group)</span>
+            </div>
+          )}
           {tree.species_common && (
             <div class="kv-row">
               <span class="kv-label">Species</span>

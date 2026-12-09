@@ -158,14 +158,14 @@ export function TreeMap({ geojson, onViewportChange, onSelectTree, mapRef }: Tre
         }
       });
 
-      // Individual tree markers color-coded by list visibility (emerald=public, violet=private, amber=club, teal=curated)
+      // Individual tree & grove markers color-coded by list visibility
       map.addLayer({
         id: 'tree-points',
         type: 'circle',
         source: TREE_SOURCE_ID,
         filter: ['!', ['has', 'point_count']],
         paint: {
-          'circle-radius': 9,
+          'circle-radius': ['case', ['>', ['coalesce', ['get', 'quantity'], 1], 1], 13, 9],
           'circle-color': [
             'match',
             ['get', 'visibility'],
@@ -179,6 +179,22 @@ export function TreeMap({ geojson, onViewportChange, onSelectTree, mapRef }: Tre
           ],
           'circle-stroke-width': 2.5,
           'circle-stroke-color': '#ffffff'
+        }
+      });
+
+      // Quantity badge on pins representing a group / grove of trees (quantity > 1)
+      map.addLayer({
+        id: 'tree-group-count',
+        type: 'symbol',
+        source: TREE_SOURCE_ID,
+        filter: ['all', ['!', ['has', 'point_count']], ['>', ['coalesce', ['get', 'quantity'], 1], 1]],
+        layout: {
+          'text-field': ['to-string', ['get', 'quantity']],
+          'text-size': 11,
+          'text-allow-overlap': true
+        },
+        paint: {
+          'text-color': '#ffffff'
         }
       });
 

@@ -9,7 +9,7 @@ import {
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta, getWriteAccessSummary } from '../lib/list-meta';
 import type { ListMemberEntry, TreeListInfo } from '../lib/types';
-import { IconClose, IconLock, IconPlus, IconShare, ListVisibilityIcon } from './Icons';
+import { IconClose, IconDownload, IconLock, IconPlus, IconShare, ListVisibilityIcon } from './Icons';
 
 interface ListsModalProps {
   identity: LocalIdentity;
@@ -19,6 +19,7 @@ interface ListsModalProps {
   onSelectList: (listId: string) => void;
   onToggleOverlay: (listId: string) => void;
   onShareList: (list: TreeListInfo) => void;
+  onExportListCsv: (list: TreeListInfo) => void;
   onListsChanged: (selectListId?: string) => void;
   onClose: () => void;
 }
@@ -74,6 +75,7 @@ export function ListsModal({
   onSelectList,
   onToggleOverlay,
   onShareList,
+  onExportListCsv,
   onListsChanged,
   onClose
 }: ListsModalProps) {
@@ -595,6 +597,17 @@ export function ListsModal({
                           onClick={() => onToggleOverlay(l.list_id)}
                         >
                           {isOverlaid ? 'Overlaid on map' : '+ Overlay'}
+                        </button>
+                      )}
+                      {l.has_access !== false && l.tree_count > 0 && (
+                        <button
+                          type="button"
+                          class="chip-btn"
+                          style="min-height:30px; font-size:12px; padding:0 10px"
+                          onClick={() => onExportListCsv(l)}
+                        >
+                          <IconDownload size={12} />
+                          <span>CSV</span>
                         </button>
                       )}
                       {l.visibility !== 'private_e2e' && (

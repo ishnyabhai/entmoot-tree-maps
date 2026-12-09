@@ -138,8 +138,8 @@ For automated daily zero-downtime backups (atomic SQLite `VACUUM INTO` snapshot 
 | --- | --- |
 | `GET /health` | Node public key, DB counts, schema version, and process RSS MB. |
 | `GET /challenge` | Issues a self-hosted ALTCHA-compatible SHA-256 PoW challenge. |
-| `GET /trees` | Query trees by `bbox` (R\*Tree GeoJSON), `q` (FTS5 search across name/species/tags/author), `list`, `author`, `species`, `tag`, `sort` (`author`, `name`, `species`, `newest`, `oldest`), `order`, `limit`, `offset`. |
-| `GET /trees/:id` | Single tree detail plus full append-only signed revision history. |
+| `GET /trees` | Query trees by `bbox` (R\*Tree GeoJSON), `q` (FTS5 search across name/species/tags/author), `list`, `author`, `species`, `tag`, `sort` (`author`, `name`, `species`, `newest`, `oldest`), `order`, `format` (`json`, `geojson`, `csv`), `limit`, `offset`. |
+| `GET /trees/:id` | Single tree detail plus full append-only signed revision history (supports `?format=csv`). |
 | `GET /species` | Crowdsourced species autocomplete (`?q=...`) ranked by mapped tree count. |
 | `GET /lists` | Public, curated, Club pass-gated, and viewer's invited Private (Encrypted) lists (with authoritative `can_write`). |
 | `POST /lists/mint-pass` | Mints a transferable Bound-UTXO Split NFT (`entmoot-list`) + RustScript `CHECKOWNNFTWHERE` gate. |
