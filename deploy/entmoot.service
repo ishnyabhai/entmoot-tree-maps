@@ -17,7 +17,7 @@ Environment=NODE_ENV=production
 Environment=NODE_OPTIONS=--max-old-space-size=1024
 Environment=ENTMOOT_DATA_DIR=/opt/entmoot/data/entmoot
 EnvironmentFile=-/etc/entmoot/entmoot.env
-ExecStart=/usr/bin/npm start
+ExecStart=/opt/entmoot/saito-node/node_modules/.bin/ts-node -T --files --project config/build/tsconfig.json ./scripts/start.ts
 Restart=on-failure
 RestartSec=5
 
@@ -30,7 +30,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/entmoot/data /opt/entmoot/saito-node/data /opt/entmoot/saito-node/logs
+ReadWritePaths=/opt/entmoot/data /opt/entmoot/saito-node/data /opt/entmoot/saito-node/logs /opt/entmoot/saito-node/config
 
 [Install]
 WantedBy=multi-user.target
