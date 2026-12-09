@@ -14,7 +14,7 @@ const EntmootDatabase = require('./lib/database');
 const PowGate = require('./lib/pow');
 const { MediaStore } = require('./lib/media');
 const SseHub = require('./lib/sse');
-const { REQUEST_TYPES, validateEnvelope } = require('./lib/schema');
+const { REQUEST_TYPES, canonicalJson, validateEnvelope } = require('./lib/schema');
 const { verifyCanonical } = require('./lib/crypto');
 const {
   NFT_TYPE_HANDLE,
@@ -229,6 +229,32 @@ class Entmoot extends ModTemplate {
     // 2. Process Entmoot application messages
     const txmsg = tx.returnMessage();
     if (!txmsg || txmsg.module !== this.name) {
+      return;
+    }
+
+    // 2a. On-chain Club pass seat grants signed by list owner
+    if (txmsg.request === 'list_pass_grant' && txmsg.data && typeof txmsg.sig === 'string') {
+      const g = txmsg.data;
+      const list = this.db.getListById(String(g.list_id || ''));
+      if (
+        list &&
+        list.visibility === 'nft_gated' &&
+        list.nft_gate?.nft_id &&
+        list.owner_pubkey === g.owner_pubkey &&
+        verifyCanonical(canonicalJson(g), txmsg.sig, g.owner_pubkey)
+      ) {
+        this.db.upsertNftTracking(
+          {
+            nft_id: list.nft_gate.nft_id,
+            nft_type: list.nft_gate.type || 'entmoot-list',
+            creator_pubkey: list.nft_gate.creator,
+            owner_pubkey: g.recipient_pubkey,
+            quantity: String(Math.max(Number(g.quantity) || 1, 1)),
+            deposit_nolan: '0'
+          },
+          tx.signature || null
+        );
+      }
       return;
     }
 

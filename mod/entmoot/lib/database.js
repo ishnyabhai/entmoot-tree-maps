@@ -87,6 +87,19 @@ class EntmootDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_nft_owner ON nft_tracking(owner_pubkey, nft_type);
 
+      CREATE TABLE IF NOT EXISTS nft_holders (
+        nft_id         TEXT NOT NULL,
+        owner_pubkey   TEXT NOT NULL,
+        nft_type       TEXT NOT NULL,
+        creator_pubkey TEXT NOT NULL,
+        quantity       TEXT NOT NULL,
+        last_tx_sig    TEXT,
+        updated_at     INTEGER NOT NULL,
+        PRIMARY KEY (nft_id, owner_pubkey)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_nft_holders_owner ON nft_holders(owner_pubkey, nft_type);
+
       CREATE TABLE IF NOT EXISTS trees (
         rowid           INTEGER PRIMARY KEY AUTOINCREMENT,
         tree_id         TEXT NOT NULL UNIQUE,
@@ -182,6 +195,12 @@ class EntmootDatabase {
         // column already exists
       }
     }
+
+    // Backfill nft_holders from any existing nft_tracking rows
+    this.db.exec(`
+      INSERT OR IGNORE INTO nft_holders (nft_id, owner_pubkey, nft_type, creator_pubkey, quantity, last_tx_sig, updated_at)
+      SELECT nft_id, owner_pubkey, nft_type, creator_pubkey, quantity, last_tx_sig, updated_at FROM nft_tracking
+    `);
   }
 
   close() {
@@ -1005,9 +1024,28 @@ class EntmootDatabase {
       params.push(String(nftId).toLowerCase());
     }
     const row = this.db
-      .prepare(`SELECT nft_id FROM nft_tracking WHERE ${where.join(' AND ')} LIMIT 1`)
+      .prepare(`SELECT nft_id FROM nft_holders WHERE ${where.join(' AND ')} LIMIT 1`)
       .get(...params);
     return Boolean(row);
+  }
+
+  listNftHolders(nftId) {
+    if (!nftId) return [];
+    return this.db
+      .prepare(
+        `SELECT h.owner_pubkey, h.quantity, h.updated_at, p.handle
+         FROM nft_holders h
+         LEFT JOIN profiles p ON p.owner_pubkey = h.owner_pubkey
+         WHERE h.nft_id = ?
+         ORDER BY h.updated_at ASC`
+      )
+      .all(String(nftId).toLowerCase())
+      .map((r) => ({
+        pubkey: r.owner_pubkey,
+        handle: r.handle || null,
+        quantity: r.quantity,
+        updated_at: r.updated_at
+      }));
   }
 
   listPublicLists(viewerPubkey = null) {
@@ -1056,6 +1094,10 @@ class EntmootDatabase {
         visible.push({
           ...parsed,
           members: [],
+          pass_holders:
+            viewerPubkey && parsed.owner_pubkey === viewerPubkey && parsed.nft_gate?.nft_id
+              ? this.listNftHolders(parsed.nft_gate.nft_id)
+              : undefined,
           has_access: hasAccess,
           can_write: this._canWriteToList(parsed, viewerPubkey)
         });
@@ -1161,6 +1203,8 @@ class EntmootDatabase {
         );
 
       if (tuple.nft_type === 'entmoot-handle') {
+        // 1-of-1 handle NFT: replace prior holder cleanly on transfer
+        this.db.prepare('DELETE FROM nft_holders WHERE nft_id = ?').run(tuple.nft_id);
         const existingProfile = this.db
           .prepare('SELECT nft_id, owner_pubkey, handle FROM profiles WHERE nft_id = ?')
           .get(tuple.nft_id);
@@ -1170,6 +1214,26 @@ class EntmootDatabase {
             .run(tuple.owner_pubkey, now, tuple.nft_id);
         }
       }
+
+      this.db
+        .prepare(
+          `INSERT INTO nft_holders (
+            nft_id, owner_pubkey, nft_type, creator_pubkey, quantity, last_tx_sig, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(nft_id, owner_pubkey) DO UPDATE SET
+            quantity = excluded.quantity,
+            last_tx_sig = COALESCE(excluded.last_tx_sig, nft_holders.last_tx_sig),
+            updated_at = excluded.updated_at`
+        )
+        .run(
+          tuple.nft_id,
+          tuple.owner_pubkey,
+          tuple.nft_type,
+          tuple.creator_pubkey,
+          String(tuple.quantity || '1'),
+          txSig,
+          now
+        );
 
       return { ok: true, nft_id: tuple.nft_id, owner_pubkey: tuple.owner_pubkey };
     });
@@ -1324,7 +1388,8 @@ class EntmootDatabase {
 
     const trackedNfts = this.db
       .prepare(
-        `SELECT * FROM nft_tracking
+        `SELECT nft_id, nft_type, creator_pubkey, owner_pubkey, quantity, '0' AS deposit_nolan, last_tx_sig, updated_at
+         FROM nft_holders
          WHERE updated_at > ?
          ORDER BY updated_at ASC
          LIMIT 500`

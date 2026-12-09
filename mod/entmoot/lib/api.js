@@ -277,6 +277,75 @@ function mountEntmootRoutes(mod, expressapp, express) {
     }
   });
 
+  // Grant / send a Club pass seat (`entmoot-list`) to a recipient pubkey (signed by list owner)
+  router.post('/lists/grant-pass', jsonParser, async (req, res) => {
+    try {
+      const { grant, sig, pow } = req.body || {};
+      const powCheck = mod.pow.verifySolution(pow);
+      if (!powCheck.ok) {
+        return res.status(400).json({ ok: false, error: `PoW rejected: ${powCheck.error}` });
+      }
+      if (!grant || typeof grant !== 'object') {
+        return res.status(400).json({ ok: false, error: 'grant object required' });
+      }
+      if (
+        typeof grant.owner_pubkey !== 'string' ||
+        !RE_BASE58_PUBKEY.test(grant.owner_pubkey) ||
+        typeof grant.recipient_pubkey !== 'string' ||
+        !RE_BASE58_PUBKEY.test(grant.recipient_pubkey)
+      ) {
+        return res.status(400).json({ ok: false, error: 'invalid owner_pubkey or recipient_pubkey' });
+      }
+      if (!verifyCanonical(canonicalJson(grant), sig, grant.owner_pubkey)) {
+        return res.status(401).json({ ok: false, error: 'invalid secp256k1 grant signature' });
+      }
+
+      const list = mod.db.getListById(String(grant.list_id || ''));
+      if (!list || list.visibility !== 'nft_gated' || !list.nft_gate?.nft_id) {
+        return res.status(404).json({ ok: false, error: 'Club pass-gated list not found' });
+      }
+      if (list.owner_pubkey !== grant.owner_pubkey) {
+        return res.status(403).json({ ok: false, error: 'only the list owner can send Club pass seats' });
+      }
+
+      const qty = String(Math.min(Math.max(Number(grant.quantity) || 1, 1), 1000));
+      const envelope = {
+        module: 'Entmoot',
+        request: 'list_pass_grant',
+        data: grant,
+        sig
+      };
+      const saitoTx = await mod.buildSignedSaitoTx(envelope);
+      const txSig = saitoTx.signature || null;
+
+      mod.db.upsertNftTracking(
+        {
+          nft_id: list.nft_gate.nft_id,
+          nft_type: list.nft_gate.type || 'entmoot-list',
+          creator_pubkey: list.nft_gate.creator,
+          owner_pubkey: grant.recipient_pubkey,
+          quantity: qty,
+          deposit_nolan: '0'
+        },
+        txSig
+      );
+      await mod.propagateSaitoTx(saitoTx);
+
+      return res.status(201).json({
+        ok: true,
+        list_id: list.list_id,
+        nft_id: list.nft_gate.nft_id,
+        recipient_pubkey: grant.recipient_pubkey,
+        quantity: qty,
+        tx_sig: txSig,
+        pass_holders: mod.db.listNftHolders(list.nft_gate.nft_id)
+      });
+    } catch (err) {
+      console.error('[Entmoot] POST /lists/grant-pass failed:', err);
+      return res.status(500).json({ ok: false, error: err.message });
+    }
+  });
+
   // Profile lookup by 44-char pubkey or @handle
   router.get('/profile/:key', (req, res) => {
     const profile = mod.db.getProfile(String(req.params.key));

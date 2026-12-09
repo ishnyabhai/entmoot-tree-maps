@@ -792,3 +792,52 @@ test('mainchain confirmation: upgrades optimistic revision with Saito block heig
   assert.equal(db.getTreeById(treeId).revisions[0].confirmed_block, 42001);
   db.close();
 });
+
+test('multi-holder Split NFT: granting a Club pass seat keeps owner access and adds recipient', () => {
+  const db = new EntmootDatabase(':memory:');
+  const owner = generateKeypair();
+  const alice = generateKeypair();
+  const bob = generateKeypair();
+  const nftId = buildFallbackNftId('multi-holder', NFT_TYPE_LIST);
+
+  db.upsertNftTracking({
+    nft_id: nftId,
+    nft_type: NFT_TYPE_LIST,
+    creator_pubkey: owner.publicKey,
+    owner_pubkey: owner.publicKey,
+    quantity: '25',
+    deposit_nolan: '0'
+  });
+  db.upsertNftTracking({
+    nft_id: nftId,
+    nft_type: NFT_TYPE_LIST,
+    creator_pubkey: owner.publicKey,
+    owner_pubkey: alice.publicKey,
+    quantity: '1',
+    deposit_nolan: '0'
+  });
+  db.upsertNftTracking({
+    nft_id: nftId,
+    nft_type: NFT_TYPE_LIST,
+    creator_pubkey: owner.publicKey,
+    owner_pubkey: bob.publicKey,
+    quantity: '1',
+    deposit_nolan: '0'
+  });
+
+  // All three simultaneously hold the same Club Split NFT
+  assert.equal(
+    db.doesPubkeyHoldMatchingNft({ ownerPubkey: owner.publicKey, nftType: NFT_TYPE_LIST, nftId }),
+    true
+  );
+  assert.equal(
+    db.doesPubkeyHoldMatchingNft({ ownerPubkey: alice.publicKey, nftType: NFT_TYPE_LIST, nftId }),
+    true
+  );
+  assert.equal(
+    db.doesPubkeyHoldMatchingNft({ ownerPubkey: bob.publicKey, nftType: NFT_TYPE_LIST, nftId }),
+    true
+  );
+  assert.equal(db.listNftHolders(nftId).length, 3);
+  db.close();
+});

@@ -460,11 +460,56 @@ async function main() {
     assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}`, { headers: bobViewerHeaders })).status, 403);
     assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}`, { headers: aliceViewerHeaders })).status, 200);
 
-    // Verify swarm /sync endpoint returns signed envelopes for peer VPS hydration
+    // Grant a Club Pass seat to Bob -> BOTH Alice and Bob unlock 200 (multi-holder Split NFT)
+    const grantObj = {
+      list_id: clubListId,
+      owner_pubkey: alice.publicKey,
+      recipient_pubkey: bob.publicKey,
+      quantity: 1,
+      ts: Date.now()
+    };
+    const grantRes = await fetchJson(`${BASE_URL}/lists/grant-pass`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grant: grantObj,
+        sig: signData(grantObj, alice.privateKey),
+        pow: await solveFreshPow()
+      })
+    });
+    assert.equal(grantRes.status, 201, JSON.stringify(grantRes.json));
+    assert.ok(grantRes.json.pass_holders.length >= 2);
+    assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}`, { headers: bobViewerHeaders })).status, 200);
+    assert.equal((await fetchJson(`${BASE_URL}/trees/${clubTreeId}`, { headers: aliceViewerHeaders })).status, 200);
+
+    // Verify swarm /sync endpoint AND live sync-peer.cjs hydration into a fresh SQLite DB + MediaStore
     const syncRes = await fetchJson(`${BASE_URL}/sync?since=0`);
     assert.equal(syncRes.status, 200);
     assert.ok(syncRes.json.tree_revisions.length >= 2);
     assert.ok(syncRes.json.lists.length >= 1);
+
+    const { syncFromPeer } = require('./sync-peer.cjs');
+    const EntmootDatabase = require('../mod/entmoot/lib/database');
+    const { MediaStore } = require('../mod/entmoot/lib/media');
+    const peerTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'entmoot-live-peer-'));
+    try {
+      const peerDb = new EntmootDatabase(path.join(peerTmp, 'peer.sqlite'));
+      const peerMedia = new MediaStore(path.join(peerTmp, 'media'));
+      const peerStats = await syncFromPeer({
+        peerUrl: BASE_URL.replace(/\/api\/entmoot$/, ''),
+        db: peerDb,
+        mediaStore: peerMedia
+      });
+      assert.ok(peerStats.listsApplied >= 1);
+      assert.ok(peerStats.revisionsApplied >= 2);
+      assert.equal(peerStats.rejected, 0);
+      assert.ok(peerDb.getTreeById(treeId));
+      assert.ok(peerDb.getTreeById(clubTreeId));
+      peerDb.close();
+    } finally {
+      fs.rmSync(peerTmp, { recursive: true, force: true });
+    }
+    console.log('4e) Club Pass grant-pass (multi-holder 200/200) & live sync-peer.cjs hydration OK');
 
     // Tier 2 encrypted photo upload & fetch
     const encBlob = Buffer.from('0123456789abcdef0123456789abcdef_e2e_encrypted_photo');
