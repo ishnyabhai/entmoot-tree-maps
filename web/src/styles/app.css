@@ -821,6 +821,36 @@ button {
   color: var(--ink-600);
 }
 
+.history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.history-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-400);
+}
+
+.history-changes {
+  font-size: 13px;
+  color: var(--ink-900);
+  line-height: 1.4;
+}
+
+.history-note {
+  font-size: 12.5px;
+  font-style: italic;
+  color: var(--ink-600);
+  line-height: 1.4;
+}
+
 .status-banner {
   padding: 10px 13px;
   border-radius: var(--radius-sm);

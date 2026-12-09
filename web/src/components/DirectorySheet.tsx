@@ -1,5 +1,5 @@
 import { mediaUrl } from '../lib/api';
-import { downloadTreesCsv, getTreeQuantity } from '../lib/csv';
+import { downloadTreesCsv } from '../lib/csv';
 import { shortKey } from '../lib/identity';
 import type { TreeListInfo, TreeRecord } from '../lib/types';
 import { IconClose, IconDownload, IconLeaf, ListVisibilityIcon } from './Icons';
@@ -24,13 +24,6 @@ export function DirectorySheet({
   onClose
 }: DirectorySheetProps) {
   const heading = activeList && activeList.list_id !== 'public' ? activeList.name : 'Trees';
-  const totalTreeCount = items.reduce((acc, t) => acc + getTreeQuantity(t), 0);
-  const subtitle =
-    totalTreeCount > items.length
-      ? `${total} ${total === 1 ? 'pin' : 'pins'} · ${totalTreeCount.toLocaleString()} trees`
-      : total === 1
-        ? '1 tree mapped'
-        : `${total} trees mapped`;
 
   return (
     <aside class="sheet sheet-left" aria-label="Tree directory">
@@ -38,7 +31,9 @@ export function DirectorySheet({
       <div class="sheet-header">
         <div>
           <h2 class="sheet-title">{heading}</h2>
-          <div class="sheet-subtitle">{subtitle}</div>
+          <div class="sheet-subtitle">
+            {total === 1 ? '1 tree mapped' : `${total} trees mapped`}
+          </div>
         </div>
         <div style="display:flex; align-items:center; gap:4px">
           {items.length > 0 && (
@@ -76,7 +71,6 @@ export function DirectorySheet({
           const authorLabel = tree.author_handle
             ? `@${tree.author_handle}`
             : shortKey(tree.original_author);
-          const qty = getTreeQuantity(tree);
 
           return (
             <button
@@ -93,14 +87,7 @@ export function DirectorySheet({
                 </div>
               )}
               <div class="tree-card-info">
-                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px">
-                  <div class="tree-card-title">{displayTitle}</div>
-                  {qty > 1 && (
-                    <span class="tag-pill" style="flex-shrink:0">
-                      ×{qty.toLocaleString()}
-                    </span>
-                  )}
-                </div>
+                <div class="tree-card-title">{displayTitle}</div>
                 {tree.species_scientific && (
                   <div class="tree-card-sci">{tree.species_scientific}</div>
                 )}

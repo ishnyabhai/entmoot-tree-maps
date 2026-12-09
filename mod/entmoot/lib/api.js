@@ -56,10 +56,6 @@ function toGeoJson(result) {
           tags: item.payload?.tags || [],
           photos: item.payload?.photos || [],
           attrs: item.payload?.attrs || {},
-          quantity:
-            Number.isInteger(item.payload?.attrs?.quantity) && item.payload.attrs.quantity > 1
-              ? item.payload.attrs.quantity
-              : 1,
           created_at: item.created_at,
           updated_at: item.updated_at
         }
@@ -83,13 +79,13 @@ function escapeCsvCell(val) {
 const CSV_HEADERS = [
   'tree_id',
   'name',
-  'species_common',
+  'local_name',
   'species_scientific',
-  'quantity',
   'lat',
   'lng',
   'gps_accuracy_m',
   'health',
+  'flowering',
   'fruiting',
   'dbh_cm',
   'height_m',
@@ -109,8 +105,6 @@ function toCsv(items) {
   for (const t of items) {
     const payload = t.payload || {};
     const attrs = payload.attrs || {};
-    const qty =
-      Number.isInteger(attrs.quantity) && attrs.quantity > 1 ? attrs.quantity : 1;
     const author = t.author_handle ? `@${t.author_handle}` : t.original_author || '';
     const tags = Array.isArray(payload.tags) ? payload.tags.join('; ') : '';
     const photoHashes = Array.isArray(payload.photos)
@@ -121,11 +115,11 @@ function toCsv(items) {
       t.name || '',
       t.species_common || '',
       t.species_scientific || '',
-      qty,
       t.lat != null ? t.lat : '',
       t.lng != null ? t.lng : '',
       payload.gps_accuracy_m != null ? payload.gps_accuracy_m : '',
       attrs.health || '',
+      attrs.flowering ? 'true' : '',
       attrs.fruiting ? 'true' : '',
       attrs.dbh_cm != null ? attrs.dbh_cm : '',
       attrs.height_m != null ? attrs.height_m : '',

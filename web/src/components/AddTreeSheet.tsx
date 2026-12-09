@@ -58,13 +58,6 @@ export function AddTreeSheet({
   const isPrivateList = targetVisibility === 'private_e2e';
   const listMeta = getListMeta(targetVisibility);
   const [name, setName] = useState(editingTree?.name || '');
-  const initialQty =
-    Number.isInteger(Number(editingTree?.payload?.attrs?.quantity)) &&
-    Number(editingTree?.payload?.attrs?.quantity) > 1
-      ? Number(editingTree?.payload?.attrs?.quantity)
-      : 1;
-  const [isGroup, setIsGroup] = useState(initialQty > 1);
-  const [quantityRaw, setQuantityRaw] = useState(initialQty > 1 ? String(initialQty) : '2');
   const [speciesCommon, setSpeciesCommon] = useState(editingTree?.species_common || '');
   const [speciesSci, setSpeciesSci] = useState(editingTree?.species_scientific || '');
   const [description, setDescription] = useState(editingTree?.description || '');
@@ -76,12 +69,14 @@ export function AddTreeSheet({
     editingTree?.payload?.attrs?.height_m != null ? String(editingTree.payload.attrs.height_m) : ''
   );
   const [health, setHealth] = useState(String(editingTree?.payload?.attrs?.health || 'good'));
+  const [flowering, setFlowering] = useState(Boolean(editingTree?.payload?.attrs?.flowering));
   const [fruiting, setFruiting] = useState(Boolean(editingTree?.payload?.attrs?.fruiting));
   const [showDetails, setShowDetails] = useState(
     Boolean(
       editingTree?.payload?.tags?.length ||
         editingTree?.payload?.attrs?.dbh_cm != null ||
         editingTree?.payload?.attrs?.height_m != null ||
+        editingTree?.payload?.attrs?.flowering ||
         editingTree?.payload?.attrs?.fruiting
     )
   );
@@ -151,23 +146,15 @@ export function AddTreeSheet({
     setError(null);
 
     if (!name.trim() && !speciesCommon.trim() && !speciesSci.trim()) {
-      setError('Enter at least a tree name or species so others can search for it.');
-      return;
-    }
-
-    const parsedQty = isGroup ? Math.floor(Number(quantityRaw)) : 1;
-    if (isGroup && (!Number.isInteger(parsedQty) || parsedQty < 2 || parsedQty > 100_000)) {
-      setError('Enter a group quantity between 2 and 100,000 trees.');
+      setError('Enter at least a tree name or local name so others can search for it.');
       return;
     }
 
     const attrs: Record<string, unknown> = {
       health,
+      flowering,
       fruiting
     };
-    if (isGroup && parsedQty > 1) {
-      attrs.quantity = parsedQty;
-    }
     if (dbhCm.trim() && Number.isFinite(Number(dbhCm))) {
       attrs.dbh_cm = Number(dbhCm);
     }
@@ -409,61 +396,20 @@ export function AddTreeSheet({
         </div>
 
         <div class="field">
-          <label for="tree-name">{isGroup ? 'Group / Grove Name (optional)' : 'Tree Name (optional)'}</label>
+          <label for="tree-name">Tree Name (optional)</label>
           <input
             id="tree-name"
             class="text-input"
-            placeholder={isGroup ? 'e.g. Creekside Oak Grove' : 'e.g. Grandmother Oak'}
+            placeholder="e.g. Grandmother Oak"
             maxLength={120}
             value={name}
             onInput={(e) => setName((e.target as HTMLInputElement).value)}
           />
         </div>
 
-        <div class="field">
-          <label>Pin Type</label>
-          <div style="display:flex; gap:8px; align-items:center">
-            <div class="seg-group" style="grid-template-columns:1fr 1fr; flex:1" role="radiogroup" aria-label="Single tree or group">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={!isGroup}
-                class={`seg-btn${!isGroup ? ' active' : ''}`}
-                onClick={() => setIsGroup(false)}
-              >
-                Single tree
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={isGroup}
-                class={`seg-btn${isGroup ? ' active' : ''}`}
-                onClick={() => setIsGroup(true)}
-              >
-                Group / grove
-              </button>
-            </div>
-            {isGroup && (
-              <input
-                id="tree-quantity"
-                class="text-input"
-                type="number"
-                inputMode="numeric"
-                min="2"
-                max="100000"
-                aria-label="Number of trees in group"
-                placeholder="Qty"
-                style="width:92px; flex-shrink:0"
-                value={quantityRaw}
-                onInput={(e) => setQuantityRaw((e.target as HTMLInputElement).value)}
-              />
-            )}
-          </div>
-        </div>
-
         <div class="field-row">
           <div class="field">
-            <label for="species-com">Common Species</label>
+            <label for="species-com">Local Name</label>
             <input
               id="species-com"
               class="text-input"
@@ -600,32 +546,39 @@ export function AddTreeSheet({
               </div>
             </div>
 
+            <div class="field">
+              <label for="tree-health">Health</label>
+              <select
+                id="tree-health"
+                class="select-input"
+                value={health}
+                onChange={(e) => setHealth((e.target as HTMLSelectElement).value)}
+              >
+                <option value="excellent">Excellent</option>
+                <option value="good">Good</option>
+                <option value="fair">Fair</option>
+                <option value="poor">Poor</option>
+                <option value="dead">Dead / Snag</option>
+              </select>
+            </div>
+
             <div class="field-row">
-              <div class="field">
-                <label for="tree-health">Health</label>
-                <select
-                  id="tree-health"
-                  class="select-input"
-                  value={health}
-                  onChange={(e) => setHealth((e.target as HTMLSelectElement).value)}
-                >
-                  <option value="excellent">Excellent</option>
-                  <option value="good">Good</option>
-                  <option value="fair">Fair</option>
-                  <option value="poor">Poor</option>
-                  <option value="dead">Dead / Snag</option>
-                </select>
-              </div>
-              <div class="field" style="justify-content:flex-end">
-                <label style="display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer">
-                  <input
-                    type="checkbox"
-                    checked={fruiting}
-                    onChange={(e) => setFruiting((e.target as HTMLInputElement).checked)}
-                  />
-                  Currently fruiting
-                </label>
-              </div>
+              <label style="display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer; font-size:14px">
+                <input
+                  type="checkbox"
+                  checked={flowering}
+                  onChange={(e) => setFlowering((e.target as HTMLInputElement).checked)}
+                />
+                Currently flowering
+              </label>
+              <label style="display:flex; align-items:center; gap:8px; min-height:44px; cursor:pointer; font-size:14px">
+                <input
+                  type="checkbox"
+                  checked={fruiting}
+                  onChange={(e) => setFruiting((e.target as HTMLInputElement).checked)}
+                />
+                Currently fruiting
+              </label>
             </div>
           </>
         )}

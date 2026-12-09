@@ -234,53 +234,10 @@ test('normalizeHandle and normalizeTags sanitize inputs cleanly', () => {
   ]);
 });
 
-test('validateEnvelope validates group attrs.quantity bounds and toCsv exports safely', () => {
-  const { toCsv, toGeoJson } = require('../lib/api');
-
-  const okGroup = validateEnvelope({
-    module: 'Entmoot',
-    request: 'tree_upsert',
-    data: {
-      v: 1,
-      tree_id: SAMPLE_UUID,
-      rev: 1,
-      prev_sig: null,
-      list_id: 'public',
-      author_pubkey: SAMPLE_PUBKEY,
-      ts: SAMPLE_TS,
-      visibility: 'public',
-      payload: {
-        lat: 37.765,
-        lng: -122.45,
-        name: 'Creekside Grove',
-        attrs: { quantity: 14, health: 'excellent' }
-      }
-    },
-    sig: SAMPLE_SIG,
-    access_hash: null
-  });
-  assert.equal(okGroup.ok, true);
-
-  for (const badQty of [0, -3, 1.5, 100001, '12']) {
-    const bad = validateEnvelope({
-      module: 'Entmoot',
-      request: 'tree_upsert',
-      data: {
-        v: 1,
-        tree_id: SAMPLE_UUID,
-        rev: 1,
-        prev_sig: null,
-        list_id: 'public',
-        author_pubkey: SAMPLE_PUBKEY,
-        ts: SAMPLE_TS,
-        visibility: 'public',
-        payload: { lat: 37.765, lng: -122.45, attrs: { quantity: badQty } }
-      },
-      sig: SAMPLE_SIG,
-      access_hash: null
-    });
-    assert.equal(bad.ok, false, `expected quantity=${badQty} to fail`);
-  }
+test('toCsv exports local_name, flowering, fruiting safely and getTreeById includes revision snapshots', () => {
+  const { toCsv } = require('../lib/api');
+  const EntmootDatabase = require('../lib/database');
+  const { generateKeypair, signData } = require('../lib/crypto');
 
   const record = {
     tree_id: SAMPLE_UUID,
@@ -292,27 +249,72 @@ test('validateEnvelope validates group attrs.quantity bounds and toCsv exports s
     tip_sig: SAMPLE_SIG,
     lat: 37.765,
     lng: -122.45,
-    name: 'Oak, "North" Grove',
+    name: 'Oak, "North" Trail',
     species_common: 'Coast Live Oak',
     species_scientific: 'Quercus agrifolia',
     description: '=SUM(A1:A2) shaded trail',
     payload: {
       gps_accuracy_m: 4.5,
-      attrs: { quantity: 14, health: 'good', fruiting: true, dbh_cm: 95, height_m: 16 },
-      tags: ['grove', 'heritage'],
+      attrs: { health: 'good', flowering: true, fruiting: false, dbh_cm: 95, height_m: 16 },
+      tags: ['heritage'],
       photos: [{ sha256: SAMPLE_SHA256, thumb_sha256: SAMPLE_SHA256, w: 800, h: 600, mime: 'image/webp' }]
     },
     created_at: SAMPLE_TS,
     updated_at: SAMPLE_TS
   };
 
-  const fc = toGeoJson({ total: 1, limit: 100, offset: 0, items: [record] });
-  assert.equal(fc.features[0].properties.quantity, 14);
-
   const csv = toCsv([record]);
-  assert.ok(csv.startsWith('tree_id,name,species_common,species_scientific,quantity,lat,lng,'));
-  // Quotes escaped per RFC 4180, quantity=14 included, negative lng preserved, formula escaped
-  assert.ok(csv.includes('"Oak, ""North"" Grove"'));
-  assert.ok(csv.includes(',14,37.765,-122.45,'));
+  assert.ok(csv.startsWith('tree_id,name,local_name,species_scientific,lat,lng,'));
+  assert.ok(csv.includes('"Oak, ""North"" Trail"'));
+  assert.ok(csv.includes(',37.765,-122.45,4.5,good,true,,'));
   assert.ok(csv.includes("'=SUM(A1:A2) shaded trail"));
+
+  // Verify revision snapshots track flowering/health history across updates
+  const db = new EntmootDatabase(':memory:');
+  const author = generateKeypair();
+  const d1 = {
+    v: 1,
+    tree_id: SAMPLE_UUID,
+    rev: 1,
+    prev_sig: null,
+    list_id: 'public',
+    author_pubkey: author.publicKey,
+    ts: SAMPLE_TS,
+    visibility: 'public',
+    payload: {
+      lat: 37.765,
+      lng: -122.45,
+      name: 'Mango Tree',
+      species_common: 'Alphonso Mango',
+      attrs: { health: 'good', flowering: true, fruiting: false }
+    }
+  };
+  const s1 = signData(d1, author.privateKey);
+  db.applyTreeUpsert({ module: 'Entmoot', request: 'tree_upsert', data: d1, sig: s1, access_hash: null });
+
+  const d2 = {
+    ...d1,
+    rev: 2,
+    prev_sig: s1,
+    ts: SAMPLE_TS + 86_400_000,
+    payload: {
+      ...d1.payload,
+      attrs: {
+        health: 'excellent',
+        flowering: false,
+        fruiting: true,
+        update_note: 'Small green fruit setting'
+      }
+    }
+  };
+  const s2 = signData(d2, author.privateKey);
+  db.applyTreeUpsert({ module: 'Entmoot', request: 'tree_upsert', data: d2, sig: s2, access_hash: null });
+
+  const fetched = db.getTreeById(SAMPLE_UUID);
+  assert.equal(fetched.revisions.length, 2);
+  assert.equal(fetched.revisions[0].snapshot.attrs.flowering, true);
+  assert.equal(fetched.revisions[1].snapshot.attrs.health, 'excellent');
+  assert.equal(fetched.revisions[1].snapshot.attrs.fruiting, true);
+  assert.equal(fetched.revisions[1].snapshot.attrs.update_note, 'Small green fruit setting');
+  db.close();
 });

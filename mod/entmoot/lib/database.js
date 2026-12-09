@@ -948,12 +948,52 @@ class EntmootDatabase {
       return null;
     }
 
-    const revisions = this.db
+    const revRows = this.db
       .prepare(
-        `SELECT rev, request, sig, prev_sig, author_pubkey, tx_sig, confirmed_block, ts, indexed_at
-         FROM tree_revisions WHERE tree_id = ? ORDER BY rev ASC`
+        `SELECT r.rev, r.request, r.sig, r.prev_sig, r.author_pubkey, r.envelope_json,
+                r.tx_sig, r.confirmed_block, r.ts, r.indexed_at,
+                rp.handle AS author_handle
+         FROM tree_revisions r
+         LEFT JOIN profiles rp ON rp.owner_pubkey = r.author_pubkey
+         WHERE r.tree_id = ?
+         ORDER BY r.rev ASC`
       )
       .all(treeId);
+
+    const revisions = revRows.map((r) => {
+      let snapshot = null;
+      if (r.request === 'tree_upsert' && r.envelope_json) {
+        try {
+          const env = JSON.parse(r.envelope_json);
+          const p = env?.data?.payload;
+          if (env?.data?.visibility === 'private_e2e') {
+            snapshot = { encrypted_payload: p };
+          } else if (p && typeof p === 'object') {
+            snapshot = {
+              name: p.name || null,
+              species_common: p.species_common || null,
+              species_scientific: p.species_scientific || null,
+              attrs: p.attrs || {}
+            };
+          }
+        } catch {
+          // ignore malformed snapshot
+        }
+      }
+      return {
+        rev: r.rev,
+        request: r.request,
+        sig: r.sig,
+        prev_sig: r.prev_sig,
+        author_pubkey: r.author_pubkey,
+        author_handle: r.author_handle || null,
+        tx_sig: r.tx_sig,
+        confirmed_block: r.confirmed_block,
+        ts: r.ts,
+        indexed_at: r.indexed_at,
+        snapshot
+      };
+    });
 
     return {
       tree_id: row.tree_id,

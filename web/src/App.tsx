@@ -15,7 +15,7 @@ import {
   type EncryptedTreePayload,
   type ListKeyring
 } from './lib/crypto-e2e';
-import { downloadTreesCsv, getTreeQuantity } from './lib/csv';
+import { downloadTreesCsv } from './lib/csv';
 import { loadOrCreateIdentity, signRawMessage, type LocalIdentity } from './lib/identity';
 import { flushOfflineQueue, listOfflineTrees } from './lib/offline-queue';
 import type {
@@ -263,7 +263,6 @@ export function App() {
                   tags: t.payload.tags || [],
                   photos: t.payload.photos || [],
                   attrs: t.payload.attrs || {},
-                  quantity: getTreeQuantity(t),
                   created_at: t.created_at,
                   updated_at: t.updated_at
                 }
@@ -505,6 +504,28 @@ export function App() {
               tree.payload as unknown as EncryptedTreePayload,
               key
             );
+            const decryptedRevs = tree.revisions
+              ? await Promise.all(
+                  tree.revisions.map(async (r) => {
+                    const enc = r.snapshot?.encrypted_payload as EncryptedTreePayload | undefined;
+                    if (!enc || enc.alg !== 'AES-256-GCM') return r;
+                    try {
+                      const p = await decryptTreePayload(enc, key);
+                      return {
+                        ...r,
+                        snapshot: {
+                          name: p.name,
+                          species_common: p.species_common,
+                          species_scientific: p.species_scientific,
+                          attrs: p.attrs || {}
+                        }
+                      };
+                    } catch {
+                      return r;
+                    }
+                  })
+                )
+              : undefined;
             tree = {
               ...tree,
               lat: plain.lat,
@@ -513,7 +534,8 @@ export function App() {
               species_common: plain.species_common,
               species_scientific: plain.species_scientific,
               description: plain.description,
-              payload: plain
+              payload: plain,
+              revisions: decryptedRevs
             };
           }
         }
@@ -757,6 +779,12 @@ export function App() {
               mapRef.current?.flyTo(tree.lng, tree.lat, 18);
             }
             setMode({ kind: 'pinning', editingTree: tree });
+          }}
+          onUpdated={(treeId) => {
+            showToast('Tree observation saved to Saito!');
+            refreshListsForIdentity(identity);
+            refreshMapData();
+            openTreeDetail(treeId);
           }}
           onDeleted={() => {
             showToast('Tree removed from map.');

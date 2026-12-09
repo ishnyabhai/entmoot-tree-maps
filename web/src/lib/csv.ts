@@ -16,13 +16,13 @@ function escapeCsvCell(val: unknown): string {
 const CSV_HEADERS = [
   'tree_id',
   'name',
-  'species_common',
+  'local_name',
   'species_scientific',
-  'quantity',
   'lat',
   'lng',
   'gps_accuracy_m',
   'health',
+  'flowering',
   'fruiting',
   'dbh_cm',
   'height_m',
@@ -37,17 +37,11 @@ const CSV_HEADERS = [
   'photo_hashes'
 ];
 
-export function getTreeQuantity(tree: { payload?: { attrs?: { quantity?: unknown } } }): number {
-  const q = Number(tree.payload?.attrs?.quantity);
-  return Number.isInteger(q) && q > 1 ? q : 1;
-}
-
 export function treesToCsv(items: TreeRecord[]): string {
   const rows = [CSV_HEADERS.join(',')];
   for (const t of items) {
     const payload = t.payload || ({} as TreeRecord['payload']);
     const attrs = payload.attrs || {};
-    const qty = getTreeQuantity(t);
     const author = t.author_handle ? `@${t.author_handle}` : t.original_author || '';
     const tags = Array.isArray(payload.tags) ? payload.tags.join('; ') : '';
     const photoHashes = Array.isArray(payload.photos)
@@ -59,11 +53,11 @@ export function treesToCsv(items: TreeRecord[]): string {
       t.name || '',
       t.species_common || '',
       t.species_scientific || '',
-      qty,
       t.lat != null ? t.lat : '',
       t.lng != null ? t.lng : '',
       payload.gps_accuracy_m != null ? payload.gps_accuracy_m : '',
       attrs.health || '',
+      attrs.flowering ? 'true' : '',
       attrs.fruiting ? 'true' : '',
       attrs.dbh_cm != null ? attrs.dbh_cm : '',
       attrs.height_m != null ? attrs.height_m : '',

@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useMemo, useState } from 'preact/hooks';
 import { fetchEncryptedMediaBytes, mediaUrl, submitSignedEnvelope } from '../lib/api';
-import { decryptMediaBytes, type ListKeyring } from '../lib/crypto-e2e';
-import { downloadTreesCsv, getTreeQuantity } from '../lib/csv';
+import { decryptMediaBytes, encryptTreePayload, type ListKeyring } from '../lib/crypto-e2e';
+import { downloadTreesCsv } from '../lib/csv';
+import { formatShortDate, summarizeTreeHistory } from '../lib/history';
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta } from '../lib/list-meta';
 import type { TreeRecord } from '../lib/types';
@@ -14,6 +15,7 @@ interface TreeDetailSheetProps {
   canEdit: boolean;
   onShare: (tree: TreeRecord) => void;
   onEdit: (tree: TreeRecord) => void;
+  onUpdated: (treeId: string) => void;
   onDeleted: (treeId: string) => void;
   onFilterAuthor: (author: string) => void;
   onFilterTag: (tag: string) => void;
@@ -27,15 +29,41 @@ export function TreeDetailSheet({
   canEdit,
   onShare,
   onEdit,
+  onUpdated,
   onDeleted,
   onFilterAuthor,
   onFilterTag,
   onClose
 }: TreeDetailSheetProps) {
+  const attrs = tree.payload?.attrs || {};
+
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showHistory, setShowHistory] = useState(false);
+  const [updatingOpen, setUpdatingOpen] = useState(false);
+  const [savingUpdate, setSavingUpdate] = useState(false);
+
+  // Quick status update fields
+  const [uHealth, setUHealth] = useState(String(attrs.health || 'good'));
+  const [uFlowering, setUFlowering] = useState(Boolean(attrs.flowering));
+  const [uFruiting, setUFruiting] = useState(Boolean(attrs.fruiting));
+  const [uDbh, setUDbh] = useState(attrs.dbh_cm != null ? String(attrs.dbh_cm) : '');
+  const [uHeight, setUHeight] = useState(attrs.height_m != null ? String(attrs.height_m) : '');
+  const [uNote, setUNote] = useState('');
+
+  const [showHistory, setShowHistory] = useState(() => (tree.revisions?.length || 0) > 1);
   const [decryptedUrls, setDecryptedUrls] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const a = tree.payload?.attrs || {};
+    setUHealth(String(a.health || 'good'));
+    setUFlowering(Boolean(a.flowering));
+    setUFruiting(Boolean(a.fruiting));
+    setUDbh(a.dbh_cm != null ? String(a.dbh_cm) : '');
+    setUHeight(a.height_m != null ? String(a.height_m) : '');
+    setUNote('');
+    setUpdatingOpen(false);
+    setShowHistory((tree.revisions?.length || 0) > 1);
+  }, [tree.tree_id, tree.rev]);
 
   const listMeta = getListMeta(tree.visibility);
   const photos = tree.payload?.photos || [];
@@ -67,14 +95,87 @@ export function TreeDetailSheet({
     };
   }, [tree.tree_id, tree.visibility, listKey]);
 
+  const history = useMemo(() => summarizeTreeHistory(tree.revisions || []), [tree.revisions]);
+
   const displayTitle =
     tree.name || tree.species_common || tree.species_scientific || 'Unnamed Tree';
   const authorLabel = tree.author_handle
     ? `@${tree.author_handle}`
     : shortKey(tree.original_author);
-  const attrs = tree.payload?.attrs || {};
-  const quantity = getTreeQuantity(tree);
   const tags = tree.payload?.tags || [];
+
+  const conditionParts: string[] = [];
+  if (attrs.health) conditionParts.push(String(attrs.health));
+  if (attrs.flowering) conditionParts.push('Flowering');
+  if (attrs.fruiting) conditionParts.push('Fruiting');
+
+  const handleSaveStatusUpdate = async (e: Event) => {
+    e.preventDefault();
+    if (savingUpdate) return;
+    setError(null);
+    setSavingUpdate(true);
+    try {
+      const nextAttrs: Record<string, unknown> = {
+        ...attrs,
+        health: uHealth,
+        flowering: uFlowering,
+        fruiting: uFruiting
+      };
+      if (uDbh.trim() && Number.isFinite(Number(uDbh))) nextAttrs.dbh_cm = Number(uDbh);
+      else delete nextAttrs.dbh_cm;
+      if (uHeight.trim() && Number.isFinite(Number(uHeight))) nextAttrs.height_m = Number(uHeight);
+      else delete nextAttrs.height_m;
+      if (uNote.trim()) nextAttrs.update_note = uNote.trim().slice(0, 280);
+      else delete nextAttrs.update_note;
+
+      const plaintextPayload = {
+        lat: tree.lat ?? tree.payload.lat,
+        lng: tree.lng ?? tree.payload.lng,
+        gps_accuracy_m: tree.payload?.gps_accuracy_m ?? null,
+        name: tree.name,
+        species_common: tree.species_common,
+        species_scientific: tree.species_scientific,
+        description: tree.description,
+        attrs: nextAttrs,
+        photos: tree.payload?.photos || [],
+        tags: tree.payload?.tags || []
+      };
+
+      let wirePayload: unknown = plaintextPayload;
+      if (tree.visibility === 'private_e2e') {
+        if (!listKey) throw new Error('Private list encryption key unavailable.');
+        wirePayload = await encryptTreePayload(plaintextPayload, listKey);
+      }
+
+      const data = {
+        v: 1,
+        tree_id: tree.tree_id,
+        rev: tree.rev + 1,
+        prev_sig: tree.tip_sig,
+        list_id: tree.list_id,
+        author_pubkey: identity.publicKey,
+        ts: Date.now(),
+        visibility: tree.visibility,
+        payload: wirePayload
+      };
+
+      await submitSignedEnvelope({
+        module: 'Entmoot',
+        request: 'tree_upsert',
+        data,
+        opt: { client: 'web-v1' },
+        sig: signCanonicalData(data, identity.privateKey),
+        access_hash: tree.access_hash || null
+      });
+
+      setUpdatingOpen(false);
+      onUpdated(tree.tree_id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Status update failed');
+    } finally {
+      setSavingUpdate(false);
+    }
+  };
 
   const handleDelete = async () => {
     if (!confirm('Remove this tree from the map? (Revision history remains auditable.)')) {
@@ -199,32 +300,37 @@ export function TreeDetailSheet({
               {authorLabel}
             </button>
           </div>
-          {quantity > 1 && (
-            <div class="kv-row">
-              <span class="kv-label">Quantity</span>
-              <span class="kv-value">{quantity.toLocaleString()} trees (group)</span>
-            </div>
-          )}
           {tree.species_common && (
             <div class="kv-row">
-              <span class="kv-label">Species</span>
+              <span class="kv-label">Local name</span>
               <span class="kv-value">{tree.species_common}</span>
             </div>
           )}
-          {tree.lat != null && tree.lng != null && (
-            <div class="kv-row">
-              <span class="kv-label">Coordinates</span>
-              <span class="kv-value">
-                {tree.lat.toFixed(5)}, {tree.lng.toFixed(5)}
-              </span>
-            </div>
-          )}
-          {attrs.health && (
+          {conditionParts.length > 0 && (
             <div class="kv-row">
               <span class="kv-label">Condition</span>
               <span class="kv-value" style="text-transform:capitalize">
-                {String(attrs.health)}
-                {attrs.fruiting ? ' · Fruiting' : ''}
+                {conditionParts.join(' · ')}
+              </span>
+            </div>
+          )}
+          {history.lastFloweredTs != null && (
+            <div class="kv-row">
+              <span class="kv-label">Last flowered</span>
+              <span class="kv-value">
+                {attrs.flowering
+                  ? `Now (${formatShortDate(history.lastFloweredTs)})`
+                  : formatShortDate(history.lastFloweredTs)}
+              </span>
+            </div>
+          )}
+          {history.lastFruitedTs != null && (
+            <div class="kv-row">
+              <span class="kv-label">Last fruited</span>
+              <span class="kv-value">
+                {attrs.fruiting
+                  ? `Now (${formatShortDate(history.lastFruitedTs)})`
+                  : formatShortDate(history.lastFruitedTs)}
               </span>
             </div>
           )}
@@ -240,20 +346,134 @@ export function TreeDetailSheet({
               <span class="kv-value">{String(attrs.height_m)} m</span>
             </div>
           )}
+          {tree.lat != null && tree.lng != null && (
+            <div class="kv-row">
+              <span class="kv-label">Coordinates</span>
+              <span class="kv-value">
+                {tree.lat.toFixed(5)}, {tree.lng.toFixed(5)}
+              </span>
+            </div>
+          )}
         </div>
 
-        {canEdit && (
+        {canEdit && !updatingOpen && (
           <div style="display:flex; gap:8px">
-            <button type="button" class="btn-primary btn-grow" onClick={() => onEdit(tree)}>
-              Edit Tree
+            <button
+              type="button"
+              class="btn-primary btn-grow"
+              onClick={() => setUpdatingOpen(true)}
+            >
+              Update Status
+            </button>
+            <button type="button" class="btn-secondary" onClick={() => onEdit(tree)}>
+              Edit
             </button>
             <button type="button" class="btn-danger" onClick={handleDelete} disabled={deleting}>
-              {deleting ? 'Removing…' : 'Delete'}
+              {deleting ? '…' : 'Delete'}
             </button>
           </div>
         )}
 
-        {tree.revisions && tree.revisions.length > 0 && (
+        {canEdit && updatingOpen && (
+          <form
+            class="info-box"
+            style="display:flex; flex-direction:column; gap:10px"
+            onSubmit={handleSaveStatusUpdate}
+          >
+            <strong>Log Tree Observation / Status Update</strong>
+            <div class="field">
+              <label for="upd-health">Health</label>
+              <select
+                id="upd-health"
+                class="select-input"
+                value={uHealth}
+                onChange={(e) => setUHealth((e.target as HTMLSelectElement).value)}
+              >
+                <option value="excellent">Excellent</option>
+                <option value="good">Good</option>
+                <option value="fair">Fair</option>
+                <option value="poor">Poor</option>
+                <option value="dead">Dead / Snag</option>
+              </select>
+            </div>
+
+            <div class="field-row">
+              <label style="display:flex; align-items:center; gap:8px; min-height:40px; cursor:pointer; font-size:14px">
+                <input
+                  type="checkbox"
+                  checked={uFlowering}
+                  onChange={(e) => setUFlowering((e.target as HTMLInputElement).checked)}
+                />
+                Currently flowering
+              </label>
+              <label style="display:flex; align-items:center; gap:8px; min-height:40px; cursor:pointer; font-size:14px">
+                <input
+                  type="checkbox"
+                  checked={uFruiting}
+                  onChange={(e) => setUFruiting((e.target as HTMLInputElement).checked)}
+                />
+                Currently fruiting
+              </label>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="upd-dbh">Trunk DBH (cm)</label>
+                <input
+                  id="upd-dbh"
+                  class="text-input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  placeholder="cm"
+                  value={uDbh}
+                  onInput={(e) => setUDbh((e.target as HTMLInputElement).value)}
+                />
+              </div>
+              <div class="field">
+                <label for="upd-height">Height (m)</label>
+                <input
+                  id="upd-height"
+                  class="text-input"
+                  type="number"
+                  inputMode="decimal"
+                  min="0"
+                  placeholder="m"
+                  value={uHeight}
+                  onInput={(e) => setUHeight((e.target as HTMLInputElement).value)}
+                />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="upd-note">Observation note (optional)</label>
+              <input
+                id="upd-note"
+                class="text-input"
+                placeholder="e.g. Heavy spring blossoms on south side"
+                maxLength={280}
+                value={uNote}
+                onInput={(e) => setUNote((e.target as HTMLInputElement).value)}
+              />
+            </div>
+
+            <div style="display:flex; gap:8px">
+              <button
+                type="button"
+                class="btn-secondary"
+                onClick={() => setUpdatingOpen(false)}
+                disabled={savingUpdate}
+              >
+                Cancel
+              </button>
+              <button type="submit" class="btn-primary btn-grow" disabled={savingUpdate}>
+                {savingUpdate ? 'Saving to Saito…' : 'Save Update'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {history.entries.length > 0 && (
           <div>
             <button
               type="button"
@@ -261,7 +481,7 @@ export function TreeDetailSheet({
               aria-expanded={showHistory}
               onClick={() => setShowHistory((v) => !v)}
             >
-              <span>On-chain history ({tree.revisions.length})</span>
+              <span>Observation history ({history.entries.length})</span>
               <span
                 style={`display:inline-flex; transition:transform 0.15s ease; transform:rotate(${showHistory ? '180deg' : '0deg'})`}
               >
@@ -270,19 +490,20 @@ export function TreeDetailSheet({
             </button>
             {showHistory && (
               <div style="display:flex; flex-direction:column">
-                {tree.revisions.map((r) => (
-                  <div key={r.rev} class="rev-item">
-                    <span>
-                      v{r.rev} · {r.request === 'tree_delete' ? 'deleted' : 'saved'}
-                    </span>
-                    <span>
-                      {new Date(r.ts).toLocaleDateString()}
-                      {r.confirmed_block != null
-                        ? ` · block #${r.confirmed_block}`
-                        : r.tx_sig
-                          ? ` · tx ${r.tx_sig.slice(0, 8)}`
-                          : ''}
-                    </span>
+                {history.entries.map((entry) => (
+                  <div key={entry.rev} class="history-item">
+                    <div class="history-head">
+                      <span>
+                        {formatShortDate(entry.ts)} · {entry.authorLabel}
+                      </span>
+                      <span>
+                        {entry.confirmedBlock != null
+                          ? `block #${entry.confirmedBlock}`
+                          : `v${entry.rev}`}
+                      </span>
+                    </div>
+                    <div class="history-changes">{entry.changes.join(' · ')}</div>
+                    {entry.note && <div class="history-note">“{entry.note}”</div>}
                   </div>
                 ))}
               </div>

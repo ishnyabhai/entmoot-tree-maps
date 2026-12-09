@@ -7,11 +7,12 @@ export interface TreePhoto {
 }
 
 export interface TreeAttrs {
-  quantity?: number;
   dbh_cm?: number | null;
   height_m?: number | null;
   health?: 'excellent' | 'good' | 'fair' | 'poor' | 'dead' | string;
+  flowering?: boolean;
   fruiting?: boolean;
+  update_note?: string | null;
   planted_year?: number | null;
   [key: string]: unknown;
 }
@@ -29,16 +30,26 @@ export interface TreePayload {
   tags: string[];
 }
 
+export interface TreeRevisionSnapshot {
+  name?: string | null;
+  species_common?: string | null;
+  species_scientific?: string | null;
+  attrs?: TreeAttrs;
+  encrypted_payload?: unknown;
+}
+
 export interface TreeRevision {
   rev: number;
   request: 'tree_upsert' | 'tree_delete';
   sig: string;
   prev_sig: string | null;
   author_pubkey: string;
+  author_handle?: string | null;
   tx_sig: string | null;
   confirmed_block?: number | null;
   ts: number;
   indexed_at: number;
+  snapshot?: TreeRevisionSnapshot | null;
 }
 
 export interface TreeRecord {
@@ -128,7 +139,6 @@ export interface TreeGeoJsonFeature {
     tags: string[];
     photos: TreePhoto[];
     attrs: TreeAttrs;
-    quantity?: number;
     created_at: number;
     updated_at: number;
   };
