@@ -16,6 +16,7 @@ import {
 import { signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta } from '../lib/list-meta';
 import { processPhotoFile, type ProcessedPhoto } from '../lib/media';
+import { enqueueOfflineTree, isLikelyNetworkError } from '../lib/offline-queue';
 import type { SpeciesSuggestion, TreeListInfo, TreePhoto, TreeRecord } from '../lib/types';
 import {
   IconCamera,
@@ -34,6 +35,7 @@ interface AddTreeSheetProps {
   editingTree: TreeRecord | null;
   onSnapCoords: (lat: number, lng: number) => void;
   onSuccess: (treeId: string, action: 'created' | 'updated') => void;
+  onQueuedOffline: () => void;
   onClose: () => void;
 }
 
@@ -46,6 +48,7 @@ export function AddTreeSheet({
   editingTree,
   onSnapCoords,
   onSuccess,
+  onQueuedOffline,
   onClose
 }: AddTreeSheetProps) {
   const listId = editingTree ? editingTree.list_id : activeList?.list_id || 'public';
@@ -145,6 +148,64 @@ export function AddTreeSheet({
       return;
     }
 
+    const attrs: Record<string, unknown> = {
+      health,
+      fruiting
+    };
+    if (dbhCm.trim() && Number.isFinite(Number(dbhCm))) {
+      attrs.dbh_cm = Number(dbhCm);
+    }
+    if (heightM.trim() && Number.isFinite(Number(heightM))) {
+      attrs.height_m = Number(heightM);
+    }
+
+    const treeId = editingTree ? editingTree.tree_id : uuidv7();
+    const rev = editingTree ? editingTree.rev + 1 : 1;
+    const prevSig = editingTree ? editingTree.tip_sig : null;
+
+    const basePlaintext = {
+      lat: Number(coords.lat.toFixed(6)),
+      lng: Number(coords.lng.toFixed(6)),
+      gps_accuracy_m: gpsAccuracyM != null ? Number(gpsAccuracyM.toFixed(1)) : null,
+      name: name.trim() || null,
+      species_common: speciesCommon.trim() || null,
+      species_scientific: speciesSci.trim() || null,
+      description: description.trim() || null,
+      attrs,
+      photos: [...existingPhotos],
+      tags: normalizeTags(tagsRaw)
+    };
+
+    const queueForOffline = async () => {
+      await enqueueOfflineTree({
+        id: uuidv7(),
+        createdAt: Date.now(),
+        treeId,
+        rev,
+        prevSig,
+        listId,
+        visibility: targetVisibility,
+        accessHash: activeList?.access_hash || null,
+        plaintextPayload: basePlaintext,
+        newPhotos: newPhotos.map((p) => ({
+          displayBytes: p.displayBytes,
+          thumbBytes: p.thumbBytes,
+          displaySha256: p.displaySha256,
+          thumbSha256: p.thumbSha256,
+          w: p.w,
+          h: p.h,
+          mime: p.mime
+        }))
+      });
+      onQueuedOffline();
+    };
+
+    if (!navigator.onLine) {
+      setBusyStatus('Saving to offline field queue…');
+      await queueForOffline();
+      return;
+    }
+
     try {
       const uploadedPhotos: TreePhoto[] = [...existingPhotos];
 
@@ -183,32 +244,9 @@ export function AddTreeSheet({
         }
       }
 
-      const attrs: Record<string, unknown> = {
-        health,
-        fruiting
-      };
-      if (dbhCm.trim() && Number.isFinite(Number(dbhCm))) {
-        attrs.dbh_cm = Number(dbhCm);
-      }
-      if (heightM.trim() && Number.isFinite(Number(heightM))) {
-        attrs.height_m = Number(heightM);
-      }
-
-      const treeId = editingTree ? editingTree.tree_id : uuidv7();
-      const rev = editingTree ? editingTree.rev + 1 : 1;
-      const prevSig = editingTree ? editingTree.tip_sig : null;
-
       const plaintextPayload = {
-        lat: Number(coords.lat.toFixed(6)),
-        lng: Number(coords.lng.toFixed(6)),
-        gps_accuracy_m: gpsAccuracyM != null ? Number(gpsAccuracyM.toFixed(1)) : null,
-        name: name.trim() || null,
-        species_common: speciesCommon.trim() || null,
-        species_scientific: speciesSci.trim() || null,
-        description: description.trim() || null,
-        attrs,
-        photos: uploadedPhotos,
-        tags: normalizeTags(tagsRaw)
+        ...basePlaintext,
+        photos: uploadedPhotos
       };
 
       let wirePayload: unknown = plaintextPayload;
@@ -244,6 +282,14 @@ export function AddTreeSheet({
       await submitSignedEnvelope(envelope);
       onSuccess(treeId, editingTree ? 'updated' : 'created');
     } catch (err) {
+      if (isLikelyNetworkError(err)) {
+        try {
+          await queueForOffline();
+          return;
+        } catch {
+          // fall through to show original error
+        }
+      }
       setError(err instanceof Error ? err.message : 'Failed to publish tree');
       setBusyStatus(null);
     }

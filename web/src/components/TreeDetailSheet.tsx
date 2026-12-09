@@ -4,13 +4,14 @@ import { decryptMediaBytes, type ListKeyring } from '../lib/crypto-e2e';
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
 import { getListMeta } from '../lib/list-meta';
 import type { TreeRecord } from '../lib/types';
-import { IconChevron, IconClose, ListVisibilityIcon } from './Icons';
+import { IconChevron, IconClose, IconShare, ListVisibilityIcon } from './Icons';
 
 interface TreeDetailSheetProps {
   tree: TreeRecord;
   identity: LocalIdentity;
   listKey: ListKeyring | null;
   canEdit: boolean;
+  onShare: (tree: TreeRecord) => void;
   onEdit: (tree: TreeRecord) => void;
   onDeleted: (treeId: string) => void;
   onFilterAuthor: (author: string) => void;
@@ -23,6 +24,7 @@ export function TreeDetailSheet({
   identity,
   listKey,
   canEdit,
+  onShare,
   onEdit,
   onDeleted,
   onFilterAuthor,
@@ -113,9 +115,22 @@ export function TreeDetailSheet({
           <h2 class="sheet-title">{displayTitle}</h2>
           {tree.species_scientific && <div class="sheet-subtitle">{tree.species_scientific}</div>}
         </div>
-        <button class="icon-btn" type="button" aria-label="Close details" onClick={onClose}>
-          <IconClose size={16} />
-        </button>
+        <div style="display:flex; align-items:center; gap:2px">
+          {tree.visibility !== 'private_e2e' && (
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="Share tree link"
+              title="Share link"
+              onClick={() => onShare(tree)}
+            >
+              <IconShare size={16} />
+            </button>
+          )}
+          <button class="icon-btn" type="button" aria-label="Close details" onClick={onClose}>
+            <IconClose size={16} />
+          </button>
+        </div>
       </div>
 
       <div class="sheet-body">

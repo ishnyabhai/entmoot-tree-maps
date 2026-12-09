@@ -16,9 +16,11 @@ import {
   type ListKeyring
 } from './lib/crypto-e2e';
 import { loadOrCreateIdentity, signRawMessage, type LocalIdentity } from './lib/identity';
+import { flushOfflineQueue, listOfflineTrees } from './lib/offline-queue';
 import type {
   QueryFilters,
   TreeGeoJsonCollection,
+  TreeGeoJsonFeature,
   TreeListInfo,
   TreeRecord,
   UserProfile
@@ -26,7 +28,14 @@ import type {
 import { AddTreeSheet } from './components/AddTreeSheet';
 import { AdminModal } from './components/AdminModal';
 import { DirectorySheet } from './components/DirectorySheet';
-import { IconCrosshair, IconLayers, IconLock, IconPlus } from './components/Icons';
+import {
+  IconCloudOff,
+  IconCrosshair,
+  IconLayers,
+  IconLock,
+  IconPlus,
+  ListVisibilityIcon
+} from './components/Icons';
 import { IdentityModal } from './components/IdentityModal';
 import { ListsModal } from './components/ListsModal';
 import { SearchBar } from './components/SearchBar';
@@ -54,14 +63,20 @@ export function App() {
   const [listsOpen, setListsOpen] = useState(false);
   const [lists, setLists] = useState<TreeListInfo[]>([]);
   const [listKeys, setListKeys] = useState<Record<string, ListKeyring>>({});
-  const [filters, setFilters] = useState<QueryFilters>({
-    list: 'public',
+  const [overlayListIds, setOverlayListIds] = useState<string[]>([]);
+  const [offlineCount, setOfflineCount] = useState(0);
+  const [syncingOffline, setSyncingOffline] = useState(false);
+  const initialTreeParamRef = useRef<string | null>(
+    new URLSearchParams(window.location.search).get('tree')
+  );
+  const [filters, setFilters] = useState<QueryFilters>(() => ({
+    list: new URLSearchParams(window.location.search).get('list') || 'public',
     q: '',
     author: '',
     tag: '',
     sort: 'newest',
     order: 'desc'
-  });
+  }));
 
   const [geojson, setGeojson] = useState<TreeGeoJsonCollection>(EMPTY_GEOJSON);
   const [directoryItems, setDirectoryItems] = useState<TreeRecord[]>([]);
@@ -214,23 +229,23 @@ export function App() {
     async (activeBbox = bboxRef.current, activeFilters = filters) => {
       if (!activeBbox) return;
       try {
-        const currentList = lists.find((l) => l.list_id === activeFilters.list);
-        if (currentList?.visibility === 'private_e2e') {
-          const key = listKeys[currentList.list_id];
-          if (!key) {
-            setGeojson(EMPTY_GEOJSON);
-            return;
-          }
-          const raw = await fetchTreesDirectory({ list: currentList.list_id }, 500, 0);
-          const decrypted = await decryptPrivateRecords(raw.items, key, activeFilters);
-          setGeojson({
-            type: 'FeatureCollection',
-            features: decrypted
+        const listIdsToFetch = Array.from(
+          new Set([activeFilters.list, ...overlayListIds.filter((id) => id !== activeFilters.list)])
+        );
+
+        const fetchFeaturesForList = async (listId: string): Promise<TreeGeoJsonFeature[]> => {
+          const targetList = lists.find((l) => l.list_id === listId);
+          if (targetList?.visibility === 'private_e2e') {
+            const key = listKeys[targetList.list_id];
+            if (!key) return [];
+            const raw = await fetchTreesDirectory({ list: targetList.list_id }, 500, 0);
+            const decrypted = await decryptPrivateRecords(raw.items, key, activeFilters);
+            return decrypted
               .filter((t) => typeof t.lat === 'number' && typeof t.lng === 'number')
               .map((t) => ({
-                type: 'Feature',
+                type: 'Feature' as const,
                 id: t.tree_id,
-                geometry: { type: 'Point', coordinates: [t.lng!, t.lat!] },
+                geometry: { type: 'Point' as const, coordinates: [t.lng!, t.lat!] },
                 properties: {
                   tree_id: t.tree_id,
                   list_id: t.list_id,
@@ -250,13 +265,27 @@ export function App() {
                   created_at: t.created_at,
                   updated_at: t.updated_at
                 }
-              }))
-          });
-          return;
-        }
+              }));
+          }
+          const fc = await fetchTreesGeoJson(activeBbox, { ...activeFilters, list: listId });
+          return fc.features || [];
+        };
 
-        const fc = await fetchTreesGeoJson(activeBbox, activeFilters);
-        setGeojson(fc);
+        const batches = await Promise.all(
+          listIdsToFetch.map((id) =>
+            fetchFeaturesForList(id).catch((err) => {
+              if (id === activeFilters.list) throw err;
+              return [] as TreeGeoJsonFeature[];
+            })
+          )
+        );
+        const byId = new Map<string, TreeGeoJsonFeature>();
+        for (const batch of batches) {
+          for (const f of batch) {
+            byId.set(f.properties.tree_id, f);
+          }
+        }
+        setGeojson({ type: 'FeatureCollection', features: Array.from(byId.values()) });
       } catch (err) {
         if (err instanceof Error && err.message.includes('Pass required')) {
           setGeojson(EMPTY_GEOJSON);
@@ -264,7 +293,7 @@ export function App() {
         }
       }
     },
-    [filters, lists, listKeys, identity, decryptPrivateRecords, showToast]
+    [filters, lists, listKeys, overlayListIds, decryptPrivateRecords, showToast]
   );
 
   const refreshDirectory = useCallback(
@@ -395,6 +424,73 @@ export function App() {
     [filters, refreshMapData]
   );
 
+  const syncUrlParams = useCallback((listId: string, treeId: string | null) => {
+    const url = new URL(window.location.href);
+    if (listId && listId !== 'public') url.searchParams.set('list', listId);
+    else url.searchParams.delete('list');
+    if (treeId) url.searchParams.set('tree', treeId);
+    else url.searchParams.delete('tree');
+    history.replaceState(null, '', url.pathname + url.search + url.hash);
+  }, []);
+
+  const shareUrl = useCallback(
+    async (title: string, url: string) => {
+      try {
+        if (navigator.share) {
+          await navigator.share({ title, url });
+          return;
+        }
+        await navigator.clipboard.writeText(url);
+        showToast('Share link copied to clipboard.');
+      } catch {
+        showToast('Could not copy link.');
+      }
+    },
+    [showToast]
+  );
+
+  const tryFlushOffline = useCallback(
+    async (id: LocalIdentity | null, keys: Record<string, ListKeyring>) => {
+      if (!id) return;
+      const queued = await listOfflineTrees();
+      setOfflineCount(queued.length);
+      if (queued.length === 0 || !navigator.onLine) return;
+      setSyncingOffline(true);
+      try {
+        const res = await flushOfflineQueue(id, keys);
+        setOfflineCount(res.remaining);
+        if (res.published > 0) {
+          showToast(
+            `Published ${res.published} queued tree${res.published === 1 ? '' : 's'} to Saito!`
+          );
+          refreshListsForIdentity(id);
+          refreshMapData();
+        }
+      } finally {
+        setSyncingOffline(false);
+      }
+    },
+    [refreshListsForIdentity, refreshMapData, showToast]
+  );
+
+  useEffect(() => {
+    listOfflineTrees().then((items) => setOfflineCount(items.length));
+  }, []);
+
+  useEffect(() => {
+    if (!identity) return;
+    tryFlushOffline(identity, listKeys);
+    const onOnline = () => tryFlushOffline(identity, listKeys);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [identity, listKeys, tryFlushOffline]);
+
+  // Keep ?list= and ?tree= deep link URL synced cleanly
+  useEffect(() => {
+    const activeTreeId = mode.kind === 'detail' ? mode.tree.tree_id : null;
+    syncUrlParams(filters.list, activeTreeId);
+  }, [filters.list, mode, syncUrlParams]);
+
   const openTreeDetail = useCallback(
     async (treeId: string) => {
       try {
@@ -427,8 +523,16 @@ export function App() {
         showToast(err instanceof Error ? err.message : 'Could not load tree');
       }
     },
-    [identity, listKeys, showToast]
+    [listKeys, showToast]
   );
+
+  // Deep-link hydration for ?tree=<id> on initial load
+  useEffect(() => {
+    if (!identity || !initialTreeParamRef.current) return;
+    const treeId = initialTreeParamRef.current;
+    initialTreeParamRef.current = null;
+    openTreeDetail(treeId);
+  }, [identity, openTreeDetail]);
 
   const startAddTree = () => {
     setMode({ kind: 'pinning', editingTree: null });
@@ -515,17 +619,42 @@ export function App() {
 
       {mode.kind === 'browse' && (
         <div class="bottom-dock">
-          <button
-            type="button"
-            class="dock-pill"
-            onClick={() => {
-              setMode({ kind: 'directory' });
-              refreshDirectory(filters);
-            }}
-          >
-            <IconLayers size={16} />
-            <span>{activeList && activeList.list_id !== 'public' ? activeList.name : 'Trees'}</span>
-          </button>
+          <div class="dock-left">
+            <button
+              type="button"
+              class="dock-pill"
+              onClick={() => {
+                setMode({ kind: 'directory' });
+                refreshDirectory(filters);
+              }}
+            >
+              <IconLayers size={16} />
+              <span>Trees</span>
+            </button>
+            <button
+              type="button"
+              class="dock-pill"
+              aria-label="Tree lists"
+              style="white-space:nowrap"
+              onClick={() => setListsOpen(true)}
+            >
+              <ListVisibilityIcon visibility={activeList?.visibility} size={15} />
+              <span>
+                {overlayListIds.length > 0 ? `Lists (+${overlayListIds.length})` : 'Lists'}
+              </span>
+            </button>
+            {offlineCount > 0 && (
+              <button
+                type="button"
+                class="dock-pill"
+                title="Tap to publish queued offline trees"
+                onClick={() => tryFlushOffline(identity, listKeys)}
+              >
+                <IconCloudOff size={15} />
+                <span>{syncingOffline ? 'Syncing…' : `${offlineCount} queued`}</span>
+              </button>
+            )}
+          </div>
 
           <div class="dock-right">
             <button
@@ -588,6 +717,11 @@ export function App() {
             refreshMapData();
             openTreeDetail(treeId);
           }}
+          onQueuedOffline={() => {
+            listOfflineTrees().then((items) => setOfflineCount(items.length));
+            showToast('Saved offline — will publish automatically once back online.');
+            setMode({ kind: 'browse' });
+          }}
           onClose={() => setMode({ kind: 'browse' })}
         />
       )}
@@ -609,6 +743,13 @@ export function App() {
             if (wMode === 'open' || wMode === 'nft_holders') return isAuthor;
             return true;
           })()}
+          onShare={(tree) => {
+            const url = new URL(window.location.href);
+            url.searchParams.set('tree', tree.tree_id);
+            if (tree.list_id !== 'public') url.searchParams.set('list', tree.list_id);
+            else url.searchParams.delete('list');
+            shareUrl(tree.name || tree.species_common || 'Entmoot Tree', url.toString());
+          }}
           onEdit={(tree) => {
             if (tree.lat != null && tree.lng != null) {
               mapRef.current?.flyTo(tree.lng, tree.lat, 18);
@@ -638,7 +779,23 @@ export function App() {
           identity={identity}
           lists={lists}
           activeListId={filters.list}
-          onSelectList={(listId) => setFilters((f) => ({ ...f, list: listId }))}
+          overlayListIds={overlayListIds}
+          onSelectList={(listId) => {
+            setFilters((f) => ({ ...f, list: listId }));
+            setOverlayListIds((prev) => prev.filter((id) => id !== listId));
+          }}
+          onToggleOverlay={(listId) => {
+            setOverlayListIds((prev) =>
+              prev.includes(listId) ? prev.filter((id) => id !== listId) : [...prev, listId]
+            );
+          }}
+          onShareList={(list) => {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('tree');
+            if (list.list_id !== 'public') url.searchParams.set('list', list.list_id);
+            else url.searchParams.delete('list');
+            shareUrl(list.name, url.toString());
+          }}
           onListsChanged={(selectId) => {
             refreshListsForIdentity(identity);
             if (selectId) setFilters((f) => ({ ...f, list: selectId }));

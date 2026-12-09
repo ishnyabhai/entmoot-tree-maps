@@ -1,0 +1,17 @@
+{
+  "name": "Entmoot — Community Tree Map",
+  "short_name": "Entmoot",
+  "description": "Decentralized, permission-flexible tree mapping on Saito.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf9f5",
+  "theme_color": "#1f3d2e",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

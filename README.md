@@ -141,8 +141,9 @@ For automated daily zero-downtime backups (atomic SQLite `VACUUM INTO` snapshot 
 | `GET /trees` | Query trees by `bbox` (R\*Tree GeoJSON), `q` (FTS5 search across name/species/tags/author), `list`, `author`, `species`, `tag`, `sort` (`author`, `name`, `species`, `newest`, `oldest`), `order`, `limit`, `offset`. |
 | `GET /trees/:id` | Single tree detail plus full append-only signed revision history. |
 | `GET /species` | Crowdsourced species autocomplete (`?q=...`) ranked by mapped tree count. |
-| `GET /lists` | Public, curated, Club pass-gated, and viewer's invited Private (Encrypted) lists. |
+| `GET /lists` | Public, curated, Club pass-gated, and viewer's invited Private (Encrypted) lists (with authoritative `can_write`). |
 | `POST /lists/mint-pass` | Mints a transferable Bound-UTXO Split NFT (`entmoot-list`) + RustScript `CHECKOWNNFTWHERE` gate. |
+| `POST /lists/grant-pass` | Owner-signed Club Pass seat transfer/grant broadcast onto Saito L1 (`nft_holders` multi-holder tracking). |
 | `POST /media/encrypted` & `GET /media/encrypted/:sha256` | Opaque AES-256-GCM encrypted photo blobs for Tier 2 Private (Encrypted) lists. |
 | `GET /profile/:key` | Profile + Username NFT lookup by 44-char pubkey or `@handle`. |
 | `GET /username/check` | Live handle format & availability check. |

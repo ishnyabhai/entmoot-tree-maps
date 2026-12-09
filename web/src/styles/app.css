@@ -251,6 +251,38 @@ button {
   background: var(--danger-bg);
 }
 
+/* Compact 3-way segmented control for clean Read / Write selection */
+.seg-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--paper-muted);
+  border: 1px solid var(--hairline);
+}
+
+.seg-btn {
+  min-height: 38px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-600);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.seg-btn.active {
+  background: #fff;
+  color: var(--forest-900);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(24, 48, 36, 0.1);
+}
+
 /* Minimal bottom dock: left = quiet Trees/Lists pill, right = GPS + Add */
 .bottom-dock {
   position: absolute;
@@ -268,10 +300,11 @@ button {
   pointer-events: auto;
 }
 
+.dock-left,
 .dock-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .dock-pill {

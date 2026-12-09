@@ -136,6 +136,26 @@ export function IconChevron({ size = 15 }: IconProps) {
   );
 }
 
+export function IconShare({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M12 3v12" />
+      <path d="m7 8 5-5 5 5" />
+      <path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
+    </svg>
+  );
+}
+
+export function IconCloudOff({ size = 15 }: IconProps) {
+  return (
+    <svg {...base(size)}>
+      <path d="M2 2l20 20" />
+      <path d="M7 18h10a4 4 0 0 0 1-7.87A5.5 5.5 0 0 0 8.2 7.2" />
+      <path d="M5.5 10.2A4 4 0 0 0 7 18" />
+    </svg>
+  );
+}
+
 export function ListVisibilityIcon({ visibility, size = 15 }: { visibility?: string; size?: number }) {
   if (visibility === 'private_e2e') return <IconLock size={size} />;
   if (visibility === 'nft_gated') return <IconTicket size={size} />;

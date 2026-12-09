@@ -1,5 +1,5 @@
 import { useState } from 'preact/hooks';
-import { fetchProfile, mintListPass, submitSignedEnvelope } from '../lib/api';
+import { fetchProfile, grantListPass, mintListPass, submitSignedEnvelope } from '../lib/api';
 import { uuidv7 } from '../lib/canonical';
 import {
   generateListKey,
@@ -7,15 +7,18 @@ import {
   wrapKeyringForMember
 } from '../lib/crypto-e2e';
 import { shortKey, signCanonicalData, type LocalIdentity } from '../lib/identity';
-import { getListMeta, getWriteAccessSummary, LIST_VISIBILITY_META } from '../lib/list-meta';
+import { getListMeta, getWriteAccessSummary } from '../lib/list-meta';
 import type { ListMemberEntry, TreeListInfo } from '../lib/types';
-import { IconClose, IconLock, IconPlus, ListVisibilityIcon } from './Icons';
+import { IconClose, IconLock, IconPlus, IconShare, ListVisibilityIcon } from './Icons';
 
 interface ListsModalProps {
   identity: LocalIdentity;
   lists: TreeListInfo[];
   activeListId: string;
+  overlayListIds: string[];
   onSelectList: (listId: string) => void;
+  onToggleOverlay: (listId: string) => void;
+  onShareList: (list: TreeListInfo) => void;
   onListsChanged: (selectListId?: string) => void;
   onClose: () => void;
 }
@@ -39,26 +42,54 @@ function fromWritePolicyMode(mode?: string): WriteOption {
   return 'owner_only';
 }
 
+function describePermissions(readAccess: ReadVisibility, writeOption: WriteOption): string {
+  const readPart =
+    readAccess === 'private_e2e'
+      ? 'Encrypted on device — only invited people can view (server-blind).'
+      : readAccess === 'nft_gated'
+        ? 'Anyone holding a Club Pass NFT can view (host server can read).'
+        : 'Everyone on the map can view.';
+
+  const writePart =
+    writeOption === 'owner_only'
+      ? 'Only you can add or edit trees.'
+      : writeOption === 'allowlist'
+        ? readAccess === 'private_e2e'
+          ? 'You choose per member who is Read-only vs. Editor.'
+          : 'Only you and your approved editors can add or edit trees.'
+        : readAccess === 'private_e2e'
+          ? 'Every invited member can add trees.'
+          : readAccess === 'nft_gated'
+            ? 'Any Club Pass holder can add trees.'
+            : 'Anyone visiting can add trees.';
+
+  return `${readPart} ${writePart}`;
+}
+
 export function ListsModal({
   identity,
   lists,
   activeListId,
+  overlayListIds,
   onSelectList,
+  onToggleOverlay,
+  onShareList,
   onListsChanged,
   onClose
 }: ListsModalProps) {
   const [tab, setTab] = useState<Tab>('browse');
   const [managingList, setManagingList] = useState<TreeListInfo | null>(null);
 
-  // Create form: orthogonal Read & Write controls
+  // Create form: compact orthogonal Read & Write segmented controls
   const [readAccess, setReadAccess] = useState<ReadVisibility>('private_e2e');
   const [writeOption, setWriteOption] = useState<WriteOption>('allowlist');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [passSeats, setPassSeats] = useState('25');
 
-  // Manage access (both Private members & Public/Club writers)
+  // Manage access (Private members, Public/Club editors, Club pass grants)
   const [peerInput, setPeerInput] = useState('');
+  const [passInput, setPassInput] = useState('');
   const [inviteRole, setInviteRole] = useState<'editor' | 'reader'>('reader');
 
   const [busy, setBusy] = useState(false);
@@ -239,7 +270,6 @@ export function ListsModal({
           ? Array.from(new Set([identity.publicKey, ...existingWriters]))
           : existingWriters;
 
-      // On Private lists, switching to "Only Me" demotes non-owner members to read-only
       let members = managingList.members;
       if (vis === 'private_e2e' && option === 'owner_only' && members) {
         members = members.map((m) =>
@@ -256,6 +286,34 @@ export function ListsModal({
       onListsChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update write access');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGrantClubPass = async (e: Event) => {
+    e.preventDefault();
+    if (!managingList || managingList.visibility !== 'nft_gated') return;
+    setError(null);
+    setStatus(null);
+    setBusy(true);
+    try {
+      const recipientPubkey = await resolveRecipientPubkey(passInput);
+      const grant = {
+        list_id: managingList.list_id,
+        owner_pubkey: identity.publicKey,
+        recipient_pubkey: recipientPubkey,
+        quantity: 1,
+        ts: Date.now()
+      };
+      const sig = signCanonicalData(grant, identity.privateKey);
+      const res = await grantListPass(grant, sig);
+      setManagingList({ ...managingList, pass_holders: res.pass_holders });
+      setPassInput('');
+      setStatus(`Sent Club Pass seat to ${shortKey(recipientPubkey)}.`);
+      onListsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send Club Pass');
     } finally {
       setBusy(false);
     }
@@ -377,7 +435,9 @@ export function ListsModal({
         members: nextMembers
       });
       setManagingList(next);
-      setStatus(`${shortKey(member.pubkey)} is now ${nextRole === 'editor' ? 'an Editor' : 'Read-only'}.`);
+      setStatus(
+        `${shortKey(member.pubkey)} is now ${nextRole === 'editor' ? 'an Editor' : 'Read-only'}.`
+      );
       onListsChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update role');
@@ -429,25 +489,19 @@ export function ListsModal({
     }
   };
 
-  const readersWriteLabel = (vis: ReadVisibility) => {
-    if (vis === 'nft_gated') return 'Any Pass Holder';
-    if (vis === 'private_e2e') return 'All Invited Members';
-    return 'Everyone (Open)';
-  };
-
-  const readersWriteDesc = (vis: ReadVisibility) => {
-    if (vis === 'nft_gated') return 'Anyone holding a Club pass NFT can add trees.';
-    if (vis === 'private_e2e') return 'Every invited member can both view and add trees.';
-    return 'Anyone visiting the map can contribute trees.';
+  const readersShortLabel = (vis: ReadVisibility) => {
+    if (vis === 'nft_gated') return 'Pass Holders';
+    if (vis === 'private_e2e') return 'All Members';
+    return 'Everyone';
   };
 
   return (
     <div class="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div class="modal-card" style="max-width:500px" role="dialog" aria-label="Tree lists">
+      <div class="modal-card" style="max-width:480px" role="dialog" aria-label="Tree lists">
         <div style="display:flex; justify-content:space-between; align-items:center">
           <div>
             <h2 class="sheet-title">Tree Lists</h2>
-            <div class="sheet-subtitle">Separate read &amp; write permissions per map layer</div>
+            <div class="sheet-subtitle">Switch, overlay, or create map layers</div>
           </div>
           <button class="icon-btn" type="button" aria-label="Close" onClick={onClose}>
             <IconClose size={16} />
@@ -465,7 +519,11 @@ export function ListsModal({
           <button
             type="button"
             class={`chip-btn${tab === 'create' ? ' active' : ''}`}
-            onClick={() => setTab('create')}
+            onClick={() => {
+              setError(null);
+              setStatus(null);
+              setTab('create');
+            }}
           >
             <IconPlus size={14} />
             <span>New List</span>
@@ -489,15 +547,17 @@ export function ListsModal({
             {lists.map((l) => {
               const meta = getListMeta(l.visibility);
               const isSelected = l.list_id === activeListId;
+              const isOverlaid = overlayListIds.includes(l.list_id);
               const isMine = l.owner_pubkey === identity.publicKey && l.list_id !== 'public';
+              const canOverlay = !isSelected && l.has_access !== false;
               const writeSummary = getWriteAccessSummary(l);
               return (
                 <div
                   key={l.list_id}
                   class="tree-card"
-                  style={`flex-direction:column; gap:6px; border-color:${isSelected ? meta.pinColor : 'var(--hairline)'}; background:${isSelected ? meta.badgeBg : '#fff'}`}
+                  style={`flex-direction:column; gap:8px; border-color:${isSelected ? meta.pinColor : 'var(--hairline)'}; background:${isSelected ? meta.badgeBg : '#fff'}`}
                 >
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px">
+                  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px">
                     <button
                       type="button"
                       style="text-align:left; flex:1; min-width:0"
@@ -525,20 +585,40 @@ export function ListsModal({
                     </span>
                   </div>
 
-                  {isMine && (
-                    <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:var(--ink-600)">
-                      <span>
-                        {l.visibility === 'private_e2e'
-                          ? `${(l.members || []).length} member${(l.members || []).length === 1 ? '' : 's'} · Encrypted`
-                          : l.description || 'You own this list'}
-                      </span>
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap">
+                    <div style="display:flex; gap:6px; align-items:center">
+                      {canOverlay && (
+                        <button
+                          type="button"
+                          class={`chip-btn${isOverlaid ? ' active' : ''}`}
+                          style="min-height:30px; font-size:12px; padding:0 10px"
+                          onClick={() => onToggleOverlay(l.list_id)}
+                        >
+                          {isOverlaid ? 'Overlaid on map' : '+ Overlay'}
+                        </button>
+                      )}
+                      {l.visibility !== 'private_e2e' && (
+                        <button
+                          type="button"
+                          class="chip-btn"
+                          style="min-height:30px; font-size:12px; padding:0 10px"
+                          onClick={() => onShareList(l)}
+                        >
+                          <IconShare size={12} />
+                          <span>Share</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {isMine && (
                       <button
                         type="button"
                         class="chip-btn"
-                        style="min-height:30px; font-size:12px"
+                        style="min-height:30px; font-size:12px; padding:0 10px"
                         onClick={() => {
                           setManagingList(l);
                           setPeerInput('');
+                          setPassInput('');
                           setStatus(null);
                           setError(null);
                           setTab('manage');
@@ -546,13 +626,13 @@ export function ListsModal({
                       >
                         Manage Access
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
 
                   {l.visibility === 'nft_gated' && l.has_access === false && (
                     <div style="display:flex; align-items:center; gap:6px; font-size:12px; color:#6b3c0f">
                       <IconLock size={13} />
-                      <span>Pass required — hold a Club pass NFT to unlock.</span>
+                      <span>Pass required — ask the owner for a Club Pass seat to unlock.</span>
                     </div>
                   )}
                 </div>
@@ -562,78 +642,7 @@ export function ListsModal({
         )}
 
         {tab === 'create' && (
-          <form style="display:flex; flex-direction:column; gap:14px" onSubmit={handleCreateList}>
-            <div class="field">
-              <label>1. Who can view (Read access)?</label>
-              <div style="display:flex; flex-direction:column; gap:6px">
-                {(['curated', 'nft_gated', 'private_e2e'] as ReadVisibility[]).map((v) => {
-                  const m = LIST_VISIBILITY_META[v];
-                  const active = readAccess === v;
-                  return (
-                    <button
-                      key={v}
-                      type="button"
-                      class="tree-card"
-                      style={`flex-direction:column; gap:3px; padding:10px 12px; border-color:${active ? m.pinColor : 'var(--hairline)'}; background:${active ? m.badgeBg : '#fff'}`}
-                      onClick={() => setReadAccess(v)}
-                    >
-                      <div style="display:flex; align-items:center; gap:7px; font-weight:600; font-size:14px">
-                        <span style={`display:inline-flex; color:${m.pinColor}`}>
-                          <ListVisibilityIcon visibility={v} size={15} />
-                        </span>
-                        <span>{m.label}</span>
-                      </div>
-                      <div style="font-size:12px; color:var(--ink-600); line-height:1.35">
-                        {m.summary}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div class="field">
-              <label>2. Who can add &amp; edit trees (Write access)?</label>
-              <div style="display:flex; flex-direction:column; gap:6px">
-                {(
-                  [
-                    {
-                      id: 'owner_only' as WriteOption,
-                      title: 'Only Me',
-                      desc: 'Read-only for everyone else; only you can add or edit trees.'
-                    },
-                    {
-                      id: 'allowlist' as WriteOption,
-                      title: 'Approved Editors',
-                      desc:
-                        readAccess === 'private_e2e'
-                          ? 'Choose per member whether each person is Reader or Editor.'
-                          : 'You approve specific @handles or keys who can add and edit trees.'
-                    },
-                    {
-                      id: 'readers' as WriteOption,
-                      title: readersWriteLabel(readAccess),
-                      desc: readersWriteDesc(readAccess)
-                    }
-                  ]
-                ).map((opt) => {
-                  const active = writeOption === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      class="tree-card"
-                      style={`flex-direction:column; gap:2px; padding:9px 12px; border-color:${active ? 'var(--forest-700)' : 'var(--hairline)'}; background:${active ? 'var(--forest-100)' : '#fff'}`}
-                      onClick={() => setWriteOption(opt.id)}
-                    >
-                      <div style="font-weight:600; font-size:13px">{opt.title}</div>
-                      <div style="font-size:12px; color:var(--ink-600)">{opt.desc}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
+          <form style="display:flex; flex-direction:column; gap:13px" onSubmit={handleCreateList}>
             <div class="field">
               <label for="list-name">List Name</label>
               <input
@@ -653,31 +662,85 @@ export function ListsModal({
             </div>
 
             <div class="field">
-              <label for="list-desc">Description (optional)</label>
-              <input
-                id="list-desc"
-                class="text-input"
-                placeholder="What belongs in this list?"
-                maxLength={240}
-                value={description}
-                onInput={(e) => setDescription((e.target as HTMLInputElement).value)}
-              />
+              <label>Who can view (Read)</label>
+              <div class="seg-group" role="radiogroup" aria-label="Read access">
+                {(
+                  [
+                    { id: 'curated' as ReadVisibility, label: 'Everyone' },
+                    { id: 'nft_gated' as ReadVisibility, label: 'Club Pass' },
+                    { id: 'private_e2e' as ReadVisibility, label: 'Private' }
+                  ]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={readAccess === opt.id}
+                    class={`seg-btn${readAccess === opt.id ? ' active' : ''}`}
+                    onClick={() => setReadAccess(opt.id)}
+                  >
+                    <ListVisibilityIcon visibility={opt.id} size={13} />
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {readAccess === 'nft_gated' && (
+            <div class="field">
+              <label>Who can add &amp; edit (Write)</label>
+              <div class="seg-group" role="radiogroup" aria-label="Write access">
+                {(
+                  [
+                    { id: 'owner_only' as WriteOption, label: 'Only Me' },
+                    { id: 'allowlist' as WriteOption, label: 'Editors' },
+                    { id: 'readers' as WriteOption, label: readersShortLabel(readAccess) }
+                  ]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={writeOption === opt.id}
+                    class={`seg-btn${writeOption === opt.id ? ' active' : ''}`}
+                    onClick={() => setWriteOption(opt.id)}
+                  >
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div class="status-banner" style="font-size:12.5px">
+              {describePermissions(readAccess, writeOption)}
+            </div>
+
+            <div class={readAccess === 'nft_gated' ? 'field-row' : 'field'}>
               <div class="field">
-                <label for="pass-seats">Transferable Club Pass Seats</label>
+                <label for="list-desc">Description (optional)</label>
                 <input
-                  id="pass-seats"
+                  id="list-desc"
                   class="text-input"
-                  type="number"
-                  min="1"
-                  max="10000"
-                  value={passSeats}
-                  onInput={(e) => setPassSeats((e.target as HTMLInputElement).value)}
+                  placeholder="Short note"
+                  maxLength={240}
+                  value={description}
+                  onInput={(e) => setDescription((e.target as HTMLInputElement).value)}
                 />
               </div>
-            )}
+              {readAccess === 'nft_gated' && (
+                <div class="field">
+                  <label for="pass-seats">Pass Seats</label>
+                  <input
+                    id="pass-seats"
+                    class="text-input"
+                    type="number"
+                    min="1"
+                    max="10000"
+                    value={passSeats}
+                    onInput={(e) => setPassSeats((e.target as HTMLInputElement).value)}
+                  />
+                </div>
+              )}
+            </div>
 
             <button type="submit" class="btn-primary" disabled={busy}>
               {busy ? 'Creating & signing…' : 'Create List'}
@@ -703,20 +766,20 @@ export function ListsModal({
 
             <div class="field">
               <label>Write Access Policy</label>
-              <div style="display:flex; gap:6px; flex-wrap:wrap">
+              <div class="seg-group">
                 {(['owner_only', 'allowlist', 'readers'] as WriteOption[]).map((opt) => {
                   const active = fromWritePolicyMode(managingList.write_policy?.mode) === opt;
                   const label =
                     opt === 'owner_only'
                       ? 'Only Me'
                       : opt === 'allowlist'
-                        ? 'Approved Editors'
-                        : readersWriteLabel(managingList.visibility as ReadVisibility);
+                        ? 'Editors'
+                        : readersShortLabel(managingList.visibility as ReadVisibility);
                   return (
                     <button
                       key={opt}
                       type="button"
-                      class={`chip-btn${active ? ' active' : ''}`}
+                      class={`seg-btn${active ? ' active' : ''}`}
                       disabled={busy}
                       onClick={() => handleChangeWriteMode(opt)}
                     >
@@ -727,9 +790,50 @@ export function ListsModal({
               </div>
             </div>
 
+            {managingList.visibility === 'nft_gated' && (
+              <div style="display:flex; flex-direction:column; gap:8px; padding-top:4px; border-top:1px solid var(--hairline)">
+                <form style="display:flex; flex-direction:column; gap:8px" onSubmit={handleGrantClubPass}>
+                  <div class="field">
+                    <label for="pass-recipient">Send Club Pass Seat (@username or 44-char Key)</label>
+                    <input
+                      id="pass-recipient"
+                      class="text-input"
+                      placeholder="@alice or pubkey"
+                      value={passInput}
+                      onInput={(e) => setPassInput((e.target as HTMLInputElement).value)}
+                    />
+                  </div>
+                  <button type="submit" class="btn-primary" disabled={busy || !passInput.trim()}>
+                    {busy ? 'Sending Club Pass…' : 'Send Club Pass Seat'}
+                  </button>
+                </form>
+
+                {managingList.pass_holders && managingList.pass_holders.length > 0 && (
+                  <div style="display:flex; flex-direction:column">
+                    {managingList.pass_holders.map((h) => (
+                      <div key={h.pubkey} class="rev-item">
+                        <span>
+                          <strong>
+                            {h.pubkey === identity.publicKey
+                              ? 'You (Owner)'
+                              : h.handle
+                                ? `@${h.handle}`
+                                : shortKey(h.pubkey)}
+                          </strong>
+                        </span>
+                        <span>
+                          {h.quantity} pass{h.quantity === '1' ? '' : 'es'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {managingList.visibility !== 'private_e2e' &&
               managingList.write_policy?.mode === 'allowlist' && (
-                <>
+                <div style="display:flex; flex-direction:column; gap:8px; padding-top:4px; border-top:1px solid var(--hairline)">
                   <form style="display:flex; flex-direction:column; gap:8px" onSubmit={handleAddWriter}>
                     <div class="field">
                       <label for="writer-peer">Approve Editor (@username or 44-char Key)</label>
@@ -767,7 +871,7 @@ export function ListsModal({
                       </div>
                     ))}
                   </div>
-                </>
+                </div>
               )}
 
             {managingList.visibility === 'private_e2e' && (

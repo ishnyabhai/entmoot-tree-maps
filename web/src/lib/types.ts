@@ -86,6 +86,7 @@ export interface TreeListInfo {
   members?: ListMemberEntry[];
   my_role?: 'owner' | 'editor' | 'reader';
   my_wrapped_key?: { wrapped_key: string; iv: string } | null;
+  pass_holders?: Array<{ pubkey: string; handle: string | null; quantity: string; updated_at: number }>;
   has_access?: boolean;
   can_write?: boolean;
   updated_at: number;

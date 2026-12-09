@@ -166,6 +166,32 @@ export async function mintListPass(
   });
 }
 
+export async function grantListPass(
+  grant: {
+    list_id: string;
+    owner_pubkey: string;
+    recipient_pubkey: string;
+    quantity: number;
+    ts: number;
+  },
+  sig: string
+): Promise<{
+  ok: true;
+  list_id: string;
+  nft_id: string;
+  recipient_pubkey: string;
+  quantity: string;
+  pass_holders: Array<{ pubkey: string; handle: string | null; quantity: string; updated_at: number }>;
+}> {
+  const challenge = await apiJson<PowChallenge>(`${API_BASE}/challenge`);
+  const pow = await solvePowChallenge(challenge);
+  return apiJson(`${API_BASE}/lists/grant-pass`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ grant, sig, pow })
+  });
+}
+
 export async function uploadEncryptedMediaBlob(
   bytes: Uint8Array,
   sha256: string
