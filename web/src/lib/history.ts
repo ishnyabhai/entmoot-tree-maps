@@ -90,8 +90,8 @@ export function summarizeTreeHistory(revisions: TreeRevision[] = []): TreeHistor
       if (attrs.dbh_cm != null && attrs.dbh_cm !== prevAttrs.dbh_cm) {
         changes.push(
           prevAttrs.dbh_cm != null
-            ? `Trunk DBH: ${prevAttrs.dbh_cm} → ${attrs.dbh_cm} cm`
-            : `Trunk DBH: ${attrs.dbh_cm} cm`
+            ? `Diameter: ${prevAttrs.dbh_cm} → ${attrs.dbh_cm} cm`
+            : `Diameter: ${attrs.dbh_cm} cm`
         );
       }
       if (attrs.height_m != null && attrs.height_m !== prevAttrs.height_m) {

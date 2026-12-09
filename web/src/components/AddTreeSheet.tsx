@@ -498,7 +498,7 @@ export function AddTreeSheet({
           aria-expanded={showDetails}
           onClick={() => setShowDetails((v) => !v)}
         >
-          <span>More details (tags, trunk, health)</span>
+          <span>More details (tags, diameter, health)</span>
           <span
             style={`display:inline-flex; transition:transform 0.15s ease; transform:rotate(${showDetails ? '180deg' : '0deg'})`}
           >
@@ -533,7 +533,7 @@ export function AddTreeSheet({
 
             <div class="field-row">
               <div class="field">
-                <label for="tree-dbh">Trunk DBH (cm)</label>
+                <label for="tree-dbh">Diameter (cm)</label>
                 <input
                   id="tree-dbh"
                   class="text-input"

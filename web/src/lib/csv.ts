@@ -24,7 +24,7 @@ const CSV_HEADERS = [
   'health',
   'flowering',
   'fruiting',
-  'dbh_cm',
+  'diameter_cm',
   'height_m',
   'tags',
   'description',

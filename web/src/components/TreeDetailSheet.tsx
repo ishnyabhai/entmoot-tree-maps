@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { fetchEncryptedMediaBytes, mediaUrl, submitSignedEnvelope } from '../lib/api';
-import { ALLOWED_TAGS, formatTagLabel, normalizeTags } from '../lib/canonical';
+import { formatTagLabel } from '../lib/canonical';
 import { decryptMediaBytes, encryptTreePayload, type ListKeyring } from '../lib/crypto-e2e';
 import { downloadTreesCsv } from '../lib/csv';
 import { formatShortDate, summarizeTreeHistory } from '../lib/history';
@@ -49,7 +49,6 @@ export function TreeDetailSheet({
   const [uFruiting, setUFruiting] = useState(Boolean(attrs.fruiting));
   const [uDbh, setUDbh] = useState(attrs.dbh_cm != null ? String(attrs.dbh_cm) : '');
   const [uHeight, setUHeight] = useState(attrs.height_m != null ? String(attrs.height_m) : '');
-  const [uTags, setUTags] = useState<string[]>(() => normalizeTags(tree.payload?.tags || []));
   const [uNote, setUNote] = useState('');
 
   const [showHistory, setShowHistory] = useState(() => (tree.revisions?.length || 0) > 1);
@@ -62,7 +61,6 @@ export function TreeDetailSheet({
     setUFruiting(Boolean(a.fruiting));
     setUDbh(a.dbh_cm != null ? String(a.dbh_cm) : '');
     setUHeight(a.height_m != null ? String(a.height_m) : '');
-    setUTags(normalizeTags(tree.payload?.tags || []));
     setUNote('');
     setUpdatingOpen(false);
     setShowHistory((tree.revisions?.length || 0) > 1);
@@ -141,7 +139,7 @@ export function TreeDetailSheet({
         description: tree.description,
         attrs: nextAttrs,
         photos: tree.payload?.photos || [],
-        tags: normalizeTags(uTags)
+        tags: tree.payload?.tags || []
       };
 
       let wirePayload: unknown = plaintextPayload;
@@ -339,7 +337,7 @@ export function TreeDetailSheet({
           )}
           {attrs.dbh_cm != null && (
             <div class="kv-row">
-              <span class="kv-label">Trunk DBH</span>
+              <span class="kv-label">Diameter</span>
               <span class="kv-value">{String(attrs.dbh_cm)} cm</span>
             </div>
           )}
@@ -421,7 +419,7 @@ export function TreeDetailSheet({
 
             <div class="field-row">
               <div class="field">
-                <label for="upd-dbh">Trunk DBH (cm)</label>
+                <label for="upd-dbh">Diameter (cm)</label>
                 <input
                   id="upd-dbh"
                   class="text-input"
@@ -445,29 +443,6 @@ export function TreeDetailSheet({
                   value={uHeight}
                   onInput={(e) => setUHeight((e.target as HTMLInputElement).value)}
                 />
-              </div>
-            </div>
-
-            <div class="field">
-              <label>Tags</label>
-              <div style="display:flex; gap:6px; flex-wrap:wrap">
-                {ALLOWED_TAGS.map((t) => {
-                  const active = uTags.includes(t.id);
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      class={`chip-btn${active ? ' active' : ''}`}
-                      onClick={() =>
-                        setUTags((prev) =>
-                          prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id]
-                        )
-                      }
-                    >
-                      {t.label}
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
